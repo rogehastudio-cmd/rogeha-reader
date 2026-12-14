@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGImage, CGInterpolationQuality};
-use objc2_foundation::{NSDictionary, NSNotificationCenter, NSNumber, NSObject, NSString};
+use objc2_foundation::{NSDictionary, NSNotificationCenter, NSNumber, NSObject, NSString, NSUserDefaults};
 use rogeha_core::{OutlineItem, RenderKey};
 
 use super::document::{self, Document, WindowDelegate, with};
@@ -41,8 +41,8 @@ const KEEP_AROUND: usize = 30;
 const WIDTH: f64 = 180.0;
 
 thread_local! {
-    /// The last sidebar a window had, for the next window (as Preview does within a session).
-    static LAST: Cell<(bool, Mode)> = const { Cell::new((false, Mode::Thumbnails)) };
+    /// The last sidebar a window had, for the next window; read from the user defaults at first.
+    static LAST: Cell<Option<(bool, Mode)>> = const { Cell::new(None) };
     /// Each window's table of contents. Kept apart from the documents: the outline view asks for its
     /// rows while a document is busy (it reloads from inside an event).
     static TREES: RefCell<HashMap<usize, Rc<Tree>>> = RefCell::new(HashMap::new());
@@ -120,7 +120,7 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
     let item = NSSplitViewItem::sidebarWithViewController(&controller);
     item.setMinimumThickness(120.0);
     item.setMaximumThickness(400.0);
-    let (open, mode) = LAST.with(|l| l.get());
+    let (open, mode) = last();
     item.setCollapsed(!open);
     let sidebar = Sidebar {
         item,
@@ -155,9 +155,47 @@ pub(super) fn show(id: usize, mode: Mode) {
     reveal_current(id);
 }
 
-/// Keeps this window's sidebar for the next window.
+/// The user default that keeps the sidebar between launches, as Preview does: "Thumbnails",
+/// "TableOfContents" or "Hidden". Like any user default it can also be given on the command line
+/// (`-Sidebar TableOfContents`).
+const SIDEBAR_KEY: &str = "Sidebar";
+
+fn last() -> (bool, Mode) {
+    if let Some(last) = LAST.with(|l| l.get()) {
+        return last;
+    }
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&ns(SIDEBAR_KEY)).map(|s| s.to_string());
+    let last = sidebar_from(saved.as_deref());
+    LAST.with(|l| l.set(Some(last)));
+    last
+}
+
+fn sidebar_from(saved: Option<&str>) -> (bool, Mode) {
+    match saved {
+        Some("Thumbnails") => (true, Mode::Thumbnails),
+        Some("TableOfContents") => (true, Mode::Contents),
+        _ => (false, Mode::Thumbnails),
+    }
+}
+
+fn sidebar_name(open: bool, mode: Mode) -> &'static str {
+    match (open, mode) {
+        (false, _) => "Hidden",
+        (true, Mode::Thumbnails) => "Thumbnails",
+        (true, Mode::Contents) => "TableOfContents",
+    }
+}
+
+/// Keeps this window's sidebar for the next window, and for the next launch. Scripted runs (with
+/// `ROGEHA_DATA_DIR` set) leave the person's saved setting alone.
 pub(super) fn remember(d: &Document) {
-    LAST.with(|l| l.set((!d.sidebar.item.isCollapsed(), d.sidebar.mode)));
+    let now = (!d.sidebar.item.isCollapsed(), d.sidebar.mode);
+    LAST.with(|l| l.set(Some(now)));
+    if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+        let value = ns(sidebar_name(now.0, now.1));
+        // SAFETY: a string is a property-list value, as user defaults require.
+        unsafe { NSUserDefaults::standardUserDefaults().setObject_forKey(Some(&value), &ns(SIDEBAR_KEY)) };
+    }
 }
 
 pub(super) fn forget(id: usize) {
@@ -473,6 +511,15 @@ mod tests {
         assert_eq!(children[1], vec![2]);
         assert_eq!(children[4], vec![5]);
         assert!(children[2].is_empty() && children[3].is_empty() && children[5].is_empty());
+    }
+
+    #[test]
+    fn the_saved_sidebar_reads_back_as_it_was_saved() {
+        for (open, mode) in [(true, Mode::Thumbnails), (true, Mode::Contents), (false, Mode::Thumbnails)] {
+            assert_eq!(sidebar_from(Some(sidebar_name(open, mode))), (open, mode));
+        }
+        assert_eq!(sidebar_from(None), (false, Mode::Thumbnails));
+        assert_eq!(sidebar_from(Some("something else")), (false, Mode::Thumbnails));
     }
 
     #[test]
