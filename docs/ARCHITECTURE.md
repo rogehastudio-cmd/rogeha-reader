@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.72 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.73 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -198,14 +198,17 @@ feature until the Mac app has them.
   ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have no
   target, so their actions go to the first responder that has them: the page view of the front window,
   else the application delegate (Open…). Files opened from Finder arrive at the delegate
-  (`application:openURLs:`), before it has finished starting when they started it; with no file at all,
-  the open panel is shown, as in Preview. Closing the last window leaves the app running, as Mac apps do.
+  (`application:openURLs:`), sometimes only after the app has finished starting. The open panel is shown
+  only when AppKit says the app started without a file (`applicationOpenUntitledFile:`, also on a click
+  on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
 - `mac/document.rs`: one window per document, each with its own document thread (`rogeha_core::Worker`).
   The thread wakes the main thread through the main dispatch queue. The pages scroll in an
   `NSScrollView`; its document view draws only the pages in the area AppKit asks for, and asks the
   thread for the pages on screen at the screen's own scale (Retina: two pixels per point). A page whose
   picture at the new scale is not ready shows its last one, stretched; pictures of pages more than two
-  pages away from the window are let go. The page at the top is the window's subtitle. Keys: arrows and
+  pages away from the window are let go. The page at the top is the window's subtitle. The
+  pages are laid out again whenever the scroll view's clip view changes size (a new window size, or a
+  classic scroll bar appearing when a mouse is connected), so Zoom to Width always fits the room left. Keys: arrows and
   Page Up/Down scroll, Space a screen, Home/End and left/right go by page. A trackpad pinch zooms around
   the pointer. A password-protected file asks for its password in an alert.
 - `mac/layout.rs`: where the pages go (one centred column, 16 points around it and 12 between pages),

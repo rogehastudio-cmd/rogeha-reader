@@ -46,8 +46,7 @@ define_class!(
             false
         }
 
-        /// Files opened from Finder (double-click, Open With, dropped on the Dock icon). Before the app
-        /// has finished starting, these come first, so no open panel is shown for them.
+        /// Files opened from Finder (double-click, Open With, dropped on the Dock icon), at start or later.
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
             for url in urls.iter() {
@@ -62,10 +61,26 @@ define_class!(
             // To the front, also when started from a terminal (which keeps the focus otherwise).
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
-            // Nothing given on the command line: ask for a file, as Preview does.
-            if !document::any_open() {
-                choose_and_open();
-            }
+        }
+
+        /// AppKit asks this only when the app started without a file to open (Finder's files can arrive
+        /// after the app has finished starting), and when the Dock icon is clicked with no window open.
+        #[unsafe(method(applicationShouldOpenUntitledFile:))]
+        fn should_open_untitled(&self, _app: &NSApplication) -> bool {
+            true
+        }
+
+        /// No file came: show the open panel, as Preview does. Files from the command line are opened
+        /// before AppKit asks, so they count.
+        #[unsafe(method(applicationOpenUntitledFile:))]
+        fn open_untitled(&self, _app: &NSApplication) -> bool {
+            // After the launch has finished, not inside it: the panel runs its own event loop.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if !document::any_open() {
+                    choose_and_open();
+                }
+            });
+            true
         }
     }
 

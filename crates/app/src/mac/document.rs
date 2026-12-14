@@ -14,18 +14,18 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent,
     NSEventModifierFlags, NSGraphicsContext, NSRectFill, NSResponder, NSScreen, NSScrollView, NSSecureTextField,
-    NSControlSize, NSScroller, NSScrollerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData, CGColorSpace, CGContext, CGImage,
     CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSURL};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSURL};
 use rogeha_core::{DocInfo, Event, PageRgb, RenderKey, Request, Worker};
 
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
@@ -287,29 +287,21 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
     let at = at.unwrap_or(CGPoint { x: visible.origin.x, y: visible.origin.y });
     let offset = (at.x - visible.origin.x, at.y - visible.origin.y);
     let anchor = if d.layout.pages.is_empty() { None } else { d.layout.anchor(at.x, at.y) };
-    // With a mouse (classic scroll bars), a column taller than the window brings a vertical scroll
-    // bar that takes room from the width: fit to what is left then. Overlay scroll bars take none.
-    let frame = d.scroll.frame().size;
-    let bar = if d.scroll.scrollerStyle() == NSScrollerStyle::Legacy {
-        NSScroller::scrollerWidthForControlSize_scrollerStyle(NSControlSize::Regular, NSScrollerStyle::Legacy, d.view.mtm())
-    } else {
-        0.0
+    // The clip view's own width: with a mouse (classic scroll bars) a vertical scroll bar takes room
+    // from it once the column is taller than the window. The clip view then changes size, and the
+    // pages are fitted again (`clipViewChanged:`).
+    let view_width = d.scroll.contentView().frame().size.width;
+    let zoom = match d.zoom {
+        Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
+        Zoom::Set(z) => z,
     };
-    let place = |view_width: f64| {
-        let zoom = match d.zoom {
-            Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
-            Zoom::Set(z) => z,
-        };
-        layout::layout(&info.page_sizes, zoom, view_width)
-    };
-    let mut new = place(frame.width);
-    if bar > 0.0 && new.height > frame.height {
-        new = place(frame.width - bar);
-    }
-    d.layout = new;
-    d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
-    if let Some((x, y)) = anchor.and_then(|a| d.layout.point(a)) {
-        d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
+    let new = layout::layout(&info.page_sizes, zoom, view_width);
+    if new != d.layout {
+        d.layout = new;
+        d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
+        if let Some((x, y)) = anchor.and_then(|a| d.layout.point(a)) {
+            d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
+        }
     }
     d.view.setNeedsDisplay(true);
     show_page_number(d);
@@ -422,10 +414,19 @@ define_class!(
             closed(self.ivars().id);
         }
 
-        /// A new width may need a new zoom (fit to width) and a new column of pages.
-        #[unsafe(method(windowDidResize:))]
-        fn window_did_resize(&self, _notification: &NSNotification) {
-            with(self.ivars().id, |d| relayout(d, None));
+    }
+
+    impl WindowDelegate {
+        /// The window or its scroll bars changed the room for the pages: a new width may need a new
+        /// zoom (fit to width) and a new column of pages.
+        #[unsafe(method(clipViewChanged:))]
+        fn clip_view_changed(&self, _notification: &NSNotification) {
+            // Later, not now: this comes while a layout is changing the page view's size, with the
+            // document borrowed.
+            let id = self.ivars().id;
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                with(id, |d| relayout(d, None));
+            });
         }
     }
 );
@@ -481,6 +482,18 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     let view = PageView::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: scroll.contentSize() });
     scroll.setDocumentView(Some(&view));
     window.setContentView(Some(&scroll));
+    let clip = scroll.contentView();
+    clip.setPostsFrameChangedNotifications(true);
+    // SAFETY: the delegate implements clipViewChanged:, and is removed as an observer when its window
+    // closes (`closed`), before it is let go.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &delegate,
+            sel!(clipViewChanged:),
+            Some(NSViewFrameDidChangeNotification),
+            Some(&clip),
+        );
+    }
     window.makeFirstResponder(Some(&view));
     window.center();
 
@@ -515,6 +528,8 @@ fn closed(id: usize) {
     if let (Some(doc), Some(delegate)) = (doc, delegate) {
         let window = doc.borrow().window.clone();
         window.setDelegate(None);
+        // SAFETY: removes this delegate from every notification it was added for.
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(&delegate) };
         CLOSED.with(|c| c.borrow_mut().push((window, delegate)));
         // Dropping the document drops its worker, which ends the document thread.
     }
