@@ -29,9 +29,10 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Mac app (src/mac): AppKit through objc2, as in Rogeha Capture.
+block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent", "NSColor", "NSGraphics", "NSGraphicsContext", "NSAlert", "NSButton", "NSClipView", "NSScrollView", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSControl", "NSTextField", "NSSecureTextField", "NSText", "NSRunningApplication", "NSSplitView", "NSSplitViewController", "NSSplitViewItem", "NSViewController", "NSOutlineView", "NSTableView", "NSTableColumn", "NSTableHeaderView", "NSSearchField", "NSSegmentedControl", "NSImage", "NSBox", "NSBezierPath", "NSFont", "NSFontDescriptor", "NSUserInterfaceItemIdentification", "NSAttributedString", "NSStringDrawing", "NSCell", "NSTextView", "NSMenuItem", "NSUserInterfaceValidation", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent", "NSColor", "NSGraphics", "NSGraphicsContext", "NSAlert", "NSButton", "NSClipView", "NSScrollView", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSControl", "NSTextField", "NSSecureTextField", "NSText", "NSRunningApplication", "NSSplitView", "NSSplitViewController", "NSSplitViewItem", "NSViewController", "NSOutlineView", "NSTableView", "NSTableColumn", "NSTableHeaderView", "NSSearchField", "NSSegmentedControl", "NSImage", "NSBox", "NSBezierPath", "NSFont", "NSFontDescriptor", "NSCursor", "NSPasteboard", "NSUserInterfaceItemIdentification", "NSAttributedString", "NSStringDrawing", "NSCell", "NSTextView", "NSMenuItem", "NSUserInterfaceValidation", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
 objc2-foundation = "0.3.2"

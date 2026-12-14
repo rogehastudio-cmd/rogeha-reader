@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.81 (commit `891642f`, plus changes not yet committed) |
+| Version tested | 1.1.87 (commit `c9a7be9`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 76 automated tests passed** |
@@ -215,6 +215,10 @@ each line says which build it was done on.
 | The Mac app, step 5 (recent files, places, tabs), on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a `state.json` written with a place (page 7, 150 %) for the 12-page test PDF; cold launches with the file, with no file and `-NSQuitAlwaysKeepsWindows YES`, and with two files and `-AppleWindowTabbingMode always`; quit with a quit Apple event; `state.json` read after each | 1.1.81 | No warnings; all tests pass (50 in the reader). Quitting wrote each window's page and zoom and the open windows; with windows kept they came back at page 7 and 150 % without an open panel; two files opened as two tabs of one window. Nothing logged, no crash, no defaults saved. Found: a place saved under `/tmp/…` was not found for the same file opened as `/private/tmp/…` (the reader opens files by their real path), so it opened at page 1 and the list held the file twice; fixed in 1.1.82, which compares files with links followed |
 | The Mac app, step 5, the link fix | The same run on the Mac mini, the place saved under `/tmp/…` | 1.1.82 | No warnings; all tests pass (51 in the reader). Opened at page 7 and 150 %; after quitting, one entry for the file, at its real path |
 | `mac::places` and `mac::layout` on Linux | Their tests in a scratch crate that includes the two files | 1.1.82 | 12 passed, among them a file reached through a link counting as the same file |
+| The Mac app, step 6a (select, copy, mark, undo, save), type-checked for macOS | `cargo clippy --target aarch64-apple-darwin` on the scratch crate with `src/mac` | 1.1.85 to 1.1.87 | No errors, no warnings |
+| The Mac app, step 6a, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a copy of the 12-page test PDF opened with `open -a`; then driven by hand through computer use (drags on the page, the menu bar, the window's close button), in the background | 1.1.85 | No warnings; all tests pass (52 in the reader). A drag selected text across two lines in the selection colour; Tools > Highlight Text marked it yellow. Found: Edit > Undo and Redo stayed grey after a change, because NSWindow answers them itself before its delegate; fixed in 1.1.86 with a window subclass. Closing the window with changes showed no question that could be seen and saved the file (two `%%EOF`, the marks in it); the question is a sheet on the window from 1.1.87, and only Don't Save throws changes away |
+| The Mac app, step 6a, the Undo fix | The same, on 1.1.86 | 1.1.86 | No warnings. Underline Text and Strike Through Text marked their selections in red; Undo took the underline away and Redo brought it back |
+| The Mac app, step 6a, the save question | The same, on 1.1.87: a highlight, then the close button | 1.1.87 | No warnings; all 99 tests pass (53 in the reader). The sheet "Do you want to save the changes made to the document “edit-test.pdf”?" with Save, Don't Save and Cancel came down from the title bar. Cancel kept the window and its change; Save saved and closed it; File > Open Recent showed the file and opened it with the highlight in it. Nothing logged |
 
 ## Measurements
 
@@ -245,11 +249,12 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: the Mac app (1.1.82) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
-  recent files with their places, and opens documents as tabs; nothing else of the reader is in it yet, and it
-  cannot print. Not tried there by hand, because no keys or clicks could be sent to it: the keys that scroll, a
-  trackpad pinch, clicks on thumbnails and headings, Find (⌘F, Return, ⌘G, Escape) with its marks on the pages,
-  and File > Open Recent with Clear Menu. Linux builds and passes the tests (1.1.65) but has no app of its own.
+- macOS: the Mac app (1.1.87) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
+  recent files with their places, opens documents as tabs, selects text, marks it, undoes and saves. Comments,
+  forms, signing and the other tools are not in it yet, and it cannot print. Not tried there by hand: the keys
+  that scroll, a trackpad pinch, clicks on thumbnails and headings, Find with its marks on the pages, Copy (the
+  computer-use tools leave the pasteboard alone), Save As…, Don't Save in the closing sheet, and quitting with
+  unsaved changes. Linux builds and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build
 
