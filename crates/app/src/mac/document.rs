@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCompositingOperation,
     NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags,
@@ -509,6 +509,69 @@ fn show_page_number(d: &mut Document) {
 
 // ----- The window -----
 
+pub(super) struct WindowIvars {
+    id: usize,
+}
+
+define_class!(
+    // SAFETY: NSWindow may be subclassed; nothing here needs Drop.
+    #[unsafe(super(NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaReaderDocumentWindow"]
+    #[ivars = WindowIvars]
+    pub(super) struct DocumentWindow;
+
+    /// NSWindow answers Undo and Redo itself, from its own (empty) undo manager, before the window's
+    /// delegate is asked, so the document's undo (MuPDF's journal) goes here. A text field being
+    /// edited (the find field) still undoes its typing first.
+    impl DocumentWindow {
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            edit::undo(self.ivars().id, false);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            edit::undo(self.ivars().id, true);
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            window_validate(self, item)
+        }
+    }
+);
+
+fn window_validate(window: &DocumentWindow, item: &NSMenuItem) -> bool {
+    let action = item.action();
+    if action == Some(sel!(undo:)) || action == Some(sel!(redo:)) {
+        return edit::can_undo(window.ivars().id, action == Some(sel!(redo:)));
+    }
+    // Everything else as NSWindow decides it, through whichever check it has.
+    let class = NSWindow::class();
+    if class.responds_to(sel!(validateMenuItem:)) {
+        // SAFETY: NSWindow implements validateMenuItem:, checked just above.
+        return unsafe { msg_send![super(window), validateMenuItem: item] };
+    }
+    if class.responds_to(sel!(validateUserInterfaceItem:)) {
+        // SAFETY: NSWindow implements validateUserInterfaceItem:, checked just above; NSMenuItem
+        // conforms to NSValidatedUserInterfaceItem.
+        return unsafe { msg_send![super(window), validateUserInterfaceItem: item] };
+    }
+    true
+}
+
+impl DocumentWindow {
+    fn create(mtm: MainThreadMarker, id: usize, frame: CGRect, style: NSWindowStyleMask) -> Retained<NSWindow> {
+        let this = Self::alloc(mtm).set_ivars(WindowIvars { id });
+        // SAFETY: NSWindow's designated initialiser, with a valid frame and style.
+        let this: Retained<Self> = unsafe {
+            msg_send![super(this), initWithContentRect: frame, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
+        };
+        Retained::into_super(this)
+    }
+}
+
 pub(super) struct DelegateIvars {
     id: usize,
 }
@@ -654,16 +717,6 @@ define_class!(
             edit::select_all(self.ivars().id);
         }
 
-        #[unsafe(method(undo:))]
-        fn undo(&self, _sender: Option<&AnyObject>) {
-            edit::undo(self.ivars().id, false);
-        }
-
-        #[unsafe(method(redo:))]
-        fn redo(&self, _sender: Option<&AnyObject>) {
-            edit::undo(self.ivars().id, true);
-        }
-
         #[unsafe(method(saveDocument:))]
         fn save_document(&self, _sender: Option<&AnyObject>) {
             edit::save(self.ivars().id, AfterSave::Nothing);
@@ -756,9 +809,6 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(copy:) {
         return edit::has_selection(id);
     }
-    if sel == sel!(undo:) || sel == sel!(redo:) {
-        return edit::can_undo(id, sel == sel!(redo:));
-    }
     if sel == sel!(saveDocument:) {
         return edit::is_dirty(id);
     }
@@ -810,12 +860,9 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     let width = (height * 0.8).clamp(500.0, visible.size.width * 0.9);
     let frame = CGRect { origin: CGPoint::ZERO, size: CGSize { width, height } };
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable;
-    // SAFETY: a new window, kept by the document and released only after it has closed.
-    let window = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, style, NSBackingStoreType::Buffered, false);
-        w.setReleasedWhenClosed(false);
-        w
-    };
+    let window = DocumentWindow::create(mtm, id, frame, style);
+    // SAFETY: the document keeps the window, and releases it only after it has closed.
+    unsafe { window.setReleasedWhenClosed(false) };
     window.setContentMinSize(CGSize { width: 320.0, height: 240.0 });
     window.setTitle(&ns(&file_name(&path)));
     window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
