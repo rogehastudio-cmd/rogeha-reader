@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.77 (commit `b6e43e8`, plus changes not yet committed) |
+| Version tested | 1.1.81 (commit `891642f`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 76 automated tests passed** |
@@ -212,6 +212,8 @@ each line says which build it was done on.
 | The Mac app, step 4 (sidebar, Find), type-checked for macOS | `cargo clippy --target aarch64-apple-darwin` on a scratch crate that includes `src/mac` with a stand-in for the document engine | 1.1.77 | No errors, no warnings |
 | The Mac app, step 4, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a 12-page PDF with a two-level outline opened cold with `open -a`, with `-Sidebar Thumbnails`, with `-Sidebar TableOfContents` and with nothing; windows captured at 3 and 7 s; the user defaults read afterwards | 1.1.77 | No warnings; all tests pass, the 15 new Mac ones included. Thumbnails: page numbers under them, page 1 marked, the pages still fit their width. Table of contents: three chapters with their sections, expanded. No sidebar without the option. Nothing logged, no crash; scripted runs saved no sidebar setting. Found: `-Sidebar` and its value were each opened as a document (two empty windows for the first seconds); fixed in 1.1.78, which skips `-Name value` arguments on a Mac |
 | The Mac app, step 4, the argument fix | The same run on the Mac mini, launched cold with `-Sidebar TableOfContents` | 1.1.78 | No warnings; all tests pass (46 in the reader). One window only, the document's, with the table of contents shown at 3 s; nothing logged; no sidebar setting saved |
+| The Mac app, step 5 (recent files, places, tabs), on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a `state.json` written with a place (page 7, 150 %) for the 12-page test PDF; cold launches with the file, with no file and `-NSQuitAlwaysKeepsWindows YES`, and with two files and `-AppleWindowTabbingMode always`; quit with a quit Apple event; `state.json` read after each | 1.1.81 | No warnings; all tests pass (50 in the reader). Quitting wrote each window's page and zoom and the open windows; with windows kept they came back at page 7 and 150 % without an open panel; two files opened as two tabs of one window. Nothing logged, no crash, no defaults saved. Found: a place saved under `/tmp/…` was not found for the same file opened as `/private/tmp/…` (the reader opens files by their real path), so it opened at page 1 and the list held the file twice; fixed in 1.1.82, which compares files with links followed |
+| `mac::places` and `mac::layout` on Linux | Their tests in a scratch crate that includes the two files | 1.1.82 | 12 passed, among them a file reached through a link counting as the same file |
 
 ## Measurements
 
@@ -242,11 +244,11 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: the Mac app (1.1.77) opens documents, scrolls and zooms through them, and has the sidebar and Find;
-  nothing else of the reader is in it yet, and it cannot print. Not tried there by hand, because no keys or
-  clicks could be sent to it: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings, and
-  Find (⌘F, Return, ⌘G, Escape) with its marks on the pages. Linux builds and passes the tests (1.1.65) but
-  has no app of its own.
+- macOS: the Mac app (1.1.82) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
+  recent files with their places, and opens documents as tabs; nothing else of the reader is in it yet, and it
+  cannot print. Not tried there by hand, because no keys or clicks could be sent to it: the keys that scroll, a
+  trackpad pinch, clicks on thumbnails and headings, Find (⌘F, Return, ⌘G, Escape) with its marks on the pages,
+  and File > Open Recent with Clear Menu. Linux builds and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build
 

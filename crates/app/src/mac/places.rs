@@ -85,14 +85,20 @@ pub(super) fn recent() -> Vec<Place> {
     recent_in(&read())
 }
 
+/// Whether two paths name the same file: the same text, or the same file once links are followed (on a
+/// Mac `/tmp` is `/private/tmp`, and the reader opens files by their real path).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Where the reader was in `path` when it was last open.
 pub(super) fn place_of(path: &Path) -> Option<Place> {
-    recent().into_iter().find(|p| p.path == path)
+    recent().into_iter().find(|p| same_file(&p.path, path))
 }
 
 /// `place` at the top of `list`, without its older entry, the list cut to its length.
 fn with_place(mut list: Vec<Place>, place: Place) -> Vec<Place> {
-    list.retain(|p| p.path != place.path);
+    list.retain(|p| !same_file(&p.path, &place.path));
     list.insert(0, place);
     list.truncate(MAX_RECENT);
     list
@@ -157,6 +163,25 @@ mod tests {
         let custom = json!({ "path": "/docs/d.pdf", "zoom": 9.0, "fit": "custom" });
         assert_eq!(Place::from_json(&custom).and_then(|p| p.zoom), Some(MAX_ZOOM));
         assert_eq!(Place::from_json(&json!({ "page": 1 })), None);
+    }
+
+    #[test]
+    fn a_file_reached_through_a_link_is_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("rogeha-places-{}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.pdf"), b"%PDF").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+            let linked = Place { path: dir.join("link/a.pdf"), page: 3, zoom: None };
+            assert!(same_file(&linked.path, &real.join("a.pdf")));
+            let list = with_place(vec![linked], Place { path: real.join("a.pdf"), page: 5, zoom: None });
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].page, 5);
+        }
+        assert!(!same_file(&real.join("a.pdf"), &real.join("b.pdf")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
