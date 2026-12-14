@@ -203,6 +203,7 @@ each line says which build it was done on.
 | Shared code on a system other than Windows (first step of the macOS port) | `cargo check --all-targets`, `cargo clippy` and `cargo test --release` on Linux in a cloud session, standing in for macOS; the Windows build was not run in this session | 1.1.65 | Builds; all 75 tests pass |
 | The shared code on a Mac (macOS port, step 1) | `cargo build --release` and `cargo test --release` on the Mac mini (Apple silicon, rustc 1.100.1) | 1.1.65 | Builds in about a minute with no warnings; all 75 tests pass (failed_save has no tests that run on macOS) |
 | The Mac app's window code (macOS port, step 2) | `cargo check` and `cargo clippy` for aarch64-apple-darwin in a cloud session, against a stand-in for the engine; the paging and fitting tests run only on a Mac | 1.1.67 | No errors or warnings. The app itself was not run in this session |
+| The Mac app on the Mac mini (macOS port, step 2) | Full clone built with `cargo build --release` and tested with `cargo test --release`; started on a one-page PDF from a shell and its window captured | 1.1.67 | Builds in 54 s with no warnings; all 77 tests pass. The window “test.pdf – Page 1 of 1” shows the page sharp and correct. Started from a shell, the app opened behind the front app, so its menu bar was not seen |
 
 ## Measurements
 
