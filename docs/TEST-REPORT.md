@@ -6,10 +6,10 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.72 (commit `089f4c8`, plus changes not yet committed) |
+| Version tested | 1.1.77 (commit `b6e43e8`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
-| Result | **All 75 automated tests passed** |
+| Result | **All 76 automated tests passed** |
 
 The version above is the build the tests ran on. Committing this report adds one to the build number.
 
@@ -22,8 +22,8 @@ The version above is the build the tests ran on. Committing this report adds one
 | tests/damaged.rs (target/release/deps/damaged-893dedd83c523bdc) | 1 | 1 | 0 |
 | tests/ec_signatures.rs (target/release/deps/ec_signatures-7d86af6dd0efec3d) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| Reader | 29 | 29 | 0 |
-| **All** | **75** | **75** | **0** |
+| Reader | 30 | 30 | 0 |
+| **All** | **76** | **76** | **0** |
 
 ### Assistant
 
@@ -141,6 +141,7 @@ Page store, printing, dark pages, the assistant's citations, page layout (crates
 | Spreads pair pages the way a magazine does | passed |
 | Only the store package counts as the store app | passed |
 | Blending keeps white white and hits the endpoints | passed |
+| Appkit defaults on the command line are not files | passed |
 
 <!-- by hand: start -->
 ## Checked by scripted runs
@@ -208,6 +209,9 @@ each line says which build it was done on.
 | Zoom to Width with a mouse connected (classic scroll bars), first fix | The same run again on the Mac mini | 1.1.71 | Builds, tests pass; the horizontal scroll bar was still there, a few points of overflow. A fit within half a point now counts as fitting (new layout test) |
 | Zoom to Width with classic scroll bars, second fix; opening from Finder at launch | The same run again on the Mac mini | 1.1.72 | Tests pass (37 in the reader); the horizontal scroll bar was still there. The first `open -a` showed an empty open panel instead of the file (Finder's file came after the app had finished starting); a second `open -a` opened it. Both are changed in 1.1.73: the pages are fitted again when the clip view changes size, and the open panel waits for AppKit's word that no file came |
 | The Mac app, step 3, final check on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; three cold launches with `open -a` on a 6-page PDF; one cold launch without a file, twice; window captured | 1.1.73 | Builds in 60 s, no warnings; tests pass. All three launches opened the document in front, no open panel. Zoom to Width: no horizontal scroll bar, even margins beside the vertical one. Without a file the open panel came after about 2 s; on a first try started 1 s after quitting, none had come within 3 s |
+| The Mac app, step 4 (sidebar, Find), type-checked for macOS | `cargo clippy --target aarch64-apple-darwin` on a scratch crate that includes `src/mac` with a stand-in for the document engine | 1.1.77 | No errors, no warnings |
+| The Mac app, step 4, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a 12-page PDF with a two-level outline opened cold with `open -a`, with `-Sidebar Thumbnails`, with `-Sidebar TableOfContents` and with nothing; windows captured at 3 and 7 s; the user defaults read afterwards | 1.1.77 | No warnings; all tests pass, the 15 new Mac ones included. Thumbnails: page numbers under them, page 1 marked, the pages still fit their width. Table of contents: three chapters with their sections, expanded. No sidebar without the option. Nothing logged, no crash; scripted runs saved no sidebar setting. Found: `-Sidebar` and its value were each opened as a document (two empty windows for the first seconds); fixed in 1.1.78, which skips `-Name value` arguments on a Mac |
+| The Mac app, step 4, the argument fix | The same run on the Mac mini, launched cold with `-Sidebar TableOfContents` | 1.1.78 | No warnings; all tests pass (46 in the reader). One window only, the document's, with the table of contents shown at 3 s; nothing logged; no sidebar setting saved |
 
 ## Measurements
 
@@ -238,8 +242,11 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: the Mac app (1.1.67) opens a document and pages through it; nothing else of the reader is in it yet. It
-  cannot print. Linux builds and passes the tests (1.1.65) but has no app of its own.
+- macOS: the Mac app (1.1.77) opens documents, scrolls and zooms through them, and has the sidebar and Find;
+  nothing else of the reader is in it yet, and it cannot print. Not tried there by hand, because no keys or
+  clicks could be sent to it: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings, and
+  Find (⌘F, Return, ⌘G, Escape) with its marks on the pages. Linux builds and passes the tests (1.1.65) but
+  has no app of its own.
 
 ## Known problems in this build
 

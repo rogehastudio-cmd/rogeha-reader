@@ -75,6 +75,12 @@ fn main() {
         } else if arg == "--script" {
             // Developer option: actions to run before the screenshot, e.g. "page=3;rotate;find=text;ai".
             dev.script = args.next().map(|s| s.to_string_lossy().into_owned());
+        } else if cfg!(target_os = "macos") && mac_option(&arg) {
+            // A user default given as `-Name value` (AppKit reads these itself, e.g. `-Sidebar
+            // TableOfContents`), or the process serial number older macOS adds: not a file.
+            if !arg.to_string_lossy().starts_with("-psn_") {
+                args.next();
+            }
         } else {
             files.push(PathBuf::from(&arg));
             if file.is_none() {
@@ -192,5 +198,27 @@ fn ocr_helper(args: &[std::ffi::OsString]) -> i32 {
             println!("{}", serde_json::json!({ "ok": false, "error": message }));
             1
         }
+    }
+}
+
+/// On a Mac, an argument of one dash and a name (`-Sidebar`) is AppKit's: a user default whose value
+/// follows it. A file named like that can still be opened as `./-Sidebar`.
+fn mac_option(arg: &std::ffi::OsStr) -> bool {
+    let arg = arg.to_string_lossy();
+    arg.len() > 1 && arg.starts_with('-') && !arg.starts_with("--")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mac_option;
+
+    #[test]
+    fn appkit_defaults_on_the_command_line_are_not_files() {
+        assert!(mac_option("-Sidebar".as_ref()));
+        assert!(mac_option("-psn_0_12345".as_ref()));
+        assert!(!mac_option("--egui".as_ref()));
+        assert!(!mac_option("-".as_ref()));
+        assert!(!mac_option("book.pdf".as_ref()));
+        assert!(!mac_option("./-Sidebar".as_ref()));
     }
 }

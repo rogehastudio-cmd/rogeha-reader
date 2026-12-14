@@ -32,6 +32,8 @@ pub struct Layout {
     /// The size of the whole column, at least the window's width.
     pub width: f64,
     pub height: f64,
+    /// The space below each page (a gap, or a gap with the page number in it).
+    pub gap: f64,
 }
 
 /// The pages of `sizes` (PDF points) at `zoom`, in a window `view_width` points wide.
@@ -52,7 +54,34 @@ pub fn layout(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
         })
         .collect::<Vec<_>>();
     let height = if pages.is_empty() { 0.0 } else { y - GAP + PAD };
-    Layout { zoom, pages, width, height }
+    Layout { zoom, pages, width, height, gap: GAP }
+}
+
+/// Space around the column of thumbnails in the sidebar, in points.
+pub const THUMB_PAD: f64 = 12.0;
+/// Below each thumbnail: room for its page number.
+pub const THUMB_GAP: f64 = 26.0;
+/// The largest a thumbnail is drawn, against its page's real size.
+const THUMB_MAX_ZOOM: f64 = 0.5;
+
+/// The sidebar's thumbnails: one column in a sidebar `view_width` points wide, the widest page as wide as
+/// the sidebar allows and the others at the same scale, each with its page number below it.
+pub fn thumbnails(sizes: &[(f32, f32)], view_width: f64) -> Layout {
+    let widest = sizes.iter().map(|s| s.0 as f64).fold(0.0, f64::max);
+    let room = (view_width - 2.0 * THUMB_PAD).max(16.0);
+    let zoom = if widest > 0.0 { (room / widest).min(THUMB_MAX_ZOOM) } else { THUMB_MAX_ZOOM };
+    let mut y = THUMB_PAD;
+    let pages = sizes
+        .iter()
+        .map(|&(w, h)| {
+            let (w, h) = ((w as f64 * zoom).round().max(1.0), (h as f64 * zoom).round().max(1.0));
+            let rect = Rect { x: ((view_width - w) / 2.0).round(), y, w, h };
+            y += h + THUMB_GAP;
+            rect
+        })
+        .collect::<Vec<_>>();
+    let height = if pages.is_empty() { 0.0 } else { y + THUMB_PAD / 2.0 };
+    Layout { zoom, pages, width: view_width, height, gap: THUMB_GAP }
 }
 
 /// The zoom at which the widest page fills a window `view_width` points wide.
@@ -77,13 +106,13 @@ pub fn step(zoom: f64, up: bool) -> f64 {
 impl Layout {
     /// The page at height `y`: the first whose bottom (with the gap after it) is below `y`.
     pub fn page_at(&self, y: f64) -> usize {
-        let i = self.pages.partition_point(|p| p.bottom() + GAP <= y);
+        let i = self.pages.partition_point(|p| p.bottom() + self.gap <= y);
         i.min(self.pages.len().saturating_sub(1))
     }
 
     /// The pages that reach into the band from `top` to `bottom`.
     pub fn pages_in(&self, top: f64, bottom: f64) -> std::ops::Range<usize> {
-        let first = self.pages.partition_point(|p| p.bottom() < top);
+        let first = self.pages.partition_point(|p| p.bottom() + self.gap < top);
         let end = self.pages.partition_point(|p| p.y < bottom);
         first..end.max(first)
     }
@@ -162,6 +191,23 @@ mod tests {
         assert_eq!(l.pages_in(0.0, 100.0), 0..1);
         assert_eq!(l.pages_in(800.0, 900.0), 0..2);
         assert_eq!(l.pages_in(1e9, 2e9), 3..3);
+    }
+
+    #[test]
+    fn thumbnails_fit_the_sidebar_and_leave_room_for_page_numbers() {
+        let l = thumbnails(&[A4, (842.0, 595.0), A4], 200.0);
+        let room = 200.0 - 2.0 * THUMB_PAD;
+        // The landscape page is the widest: it fills the sidebar, and the others share its scale.
+        assert_eq!(l.pages[1].w, room);
+        assert_eq!(l.pages[0].w, (595.0 * room / 842.0_f64).round());
+        assert!(l.pages.iter().all(|p| p.x >= THUMB_PAD && p.x + p.w <= 200.0 - THUMB_PAD + 0.5));
+        assert_eq!(l.pages[1].y, l.pages[0].bottom() + THUMB_GAP);
+        assert!(l.height >= l.pages[2].bottom() + THUMB_GAP);
+        // A click on a page number below a thumbnail counts as that page.
+        assert_eq!(l.page_at(l.pages[0].bottom() + THUMB_GAP / 2.0), 0);
+        // A wide sidebar does not blow small pages up past half their size.
+        assert_eq!(thumbnails(&[A4], 2000.0).pages[0].w, 297.5_f64.round());
+        assert_eq!(thumbnails(&[], 200.0).height, 0.0);
     }
 
     #[test]
