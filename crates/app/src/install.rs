@@ -14,6 +14,7 @@
 
 /// The file the installer leaves in the folder it created. Uninstall only ever removes a
 /// folder that holds it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const INSTALL_MARKER: &str = "installed-by-rogeha-reader-setup.txt";
 
 #[cfg(not(windows))]
@@ -43,6 +44,7 @@ pub fn is_store_app() -> bool {
 }
 
 /// The Store package's family name; the test package is "RogehaStudio.RogehaReaderTest_…".
+#[cfg_attr(not(windows), allow(dead_code))]
 fn is_store_family(family: &str) -> bool {
     family.starts_with("RogehaStudio.RogehaReader_")
 }

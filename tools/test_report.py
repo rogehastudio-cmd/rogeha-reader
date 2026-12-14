@@ -16,12 +16,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPORT = os.path.join(ROOT, "docs", "TEST-REPORT.md")
 START, END = "<!-- by hand: start -->", "<!-- by hand: end -->"
 
-# What each group of tests is, by the name cargo prints for it.
+# What each group of tests is, by the name cargo prints for it (paths with \ on Windows, / on macOS).
 SUITES = [
-    (r"unittests src\\lib\.rs \(target\\release\\deps\\rogeha_core", "Engine, small parts", "Dates, signature encoding, font names (crates/core, unit tests)"),
-    (r"tests\\page_ops\.rs", "Engine, on real documents", "Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_ops.rs)"),
-    (r"unittests src\\main\.rs \(target\\release\\deps\\rogeha_reader", "Reader", "Page store, printing, dark pages, the assistant's citations, page layout (crates/app, unit tests)"),
-    (r"unittests src\\main\.rs \(target\\release\\deps\\rogeha_agent", "Assistant", "The assistant's protocol and settings (crates/agent, unit tests)"),
+    (r"unittests src[\\/]lib\.rs \(target[\\/]release[\\/]deps[\\/]rogeha_core", "Engine, small parts", "Dates, signature encoding, font names (crates/core, unit tests)"),
+    (r"tests[\\/]page_ops\.rs", "Engine, on real documents", "Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_ops.rs)"),
+    (r"unittests src[\\/]main\.rs \(target[\\/]release[\\/]deps[\\/]rogeha_reader", "Reader", "Page store, printing, dark pages, the assistant's citations, page layout (crates/app, unit tests)"),
+    (r"unittests src[\\/]main\.rs \(target[\\/]release[\\/]deps[\\/]rogeha_agent", "Assistant", "The assistant's protocol and settings (crates/agent, unit tests)"),
     (r"Doc-tests", "Examples in the documentation", "Code examples in doc comments"),
 ]
 

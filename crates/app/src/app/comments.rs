@@ -318,7 +318,7 @@ impl ReaderApp {
                         if ui.add_enabled(can_mark, egui::Button::new("Strike out")).on_disabled_hover_text(hint).clicked() {
                             action = Some(MarkupKind::StrikeOut);
                         }
-                        if ui.button("Copy").on_hover_text("Copy the text (Ctrl+C)").clicked() {
+                        if ui.button("Copy").on_hover_text(crate::app::keys("Copy the text (Ctrl+C)")).clicked() {
                             copy = true;
                         }
                         if ui.button("Translate").on_hover_text(format!("Translate this text into {} with the assistant", self.session.translate_to)).clicked() {
@@ -412,7 +412,7 @@ impl ReaderApp {
                 ui.horizontal(|ui| {
                     let changed = editor.text != editor.original;
                     let can_save = can_edit && changed && (editor.xref.is_some() || !editor.text.trim().is_empty());
-                    if ui.add_enabled(can_save, egui::Button::new("Save")).on_hover_text("Ctrl+Enter").clicked() {
+                    if ui.add_enabled(can_save, egui::Button::new("Save")).on_hover_text(crate::app::keys("Ctrl+Enter")).clicked() {
                         save = true;
                     }
                     if can_save && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {

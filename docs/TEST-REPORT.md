@@ -6,8 +6,8 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.63 (commit `82b161f`, plus changes not yet committed) |
-| Date | 1 December 2026 |
+| Version tested | 1.1.64 (commit `43a4069`, plus changes not yet committed) |
+| Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 75 automated tests passed** |
 
@@ -19,11 +19,10 @@ The version above is the build the tests ran on. Committing this report adds one
 | --- | --- | --- | --- |
 | Assistant | 3 | 3 | 0 |
 | Engine, small parts | 8 | 8 | 0 |
-| tests\damaged.rs (target\release\deps\damaged-1369faaeb5b8ce19.exe) | 1 | 1 | 0 |
-| tests\ec_signatures.rs (target\release\deps\ec_signatures-06cda00ca2ad0ef9.exe) | 4 | 4 | 0 |
-| tests\failed_save.rs (target\release\deps\failed_save-e3975971296d120c.exe) | 1 | 1 | 0 |
+| tests/damaged.rs (target/release/deps/damaged-893dedd83c523bdc) | 1 | 1 | 0 |
+| tests/ec_signatures.rs (target/release/deps/ec_signatures-7d86af6dd0efec3d) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| Reader | 28 | 28 | 0 |
+| Reader | 29 | 29 | 0 |
 | **All** | **75** | **75** | **0** |
 
 ### Assistant
@@ -51,7 +50,7 @@ Dates, signature encoding, font names (crates/core, unit tests).
 | The closest installed face is tried first | passed |
 | The standard fonts stay built in | passed |
 
-### tests\damaged.rs (target\release\deps\damaged-1369faaeb5b8ce19.exe)
+### tests/damaged.rs (target/release/deps/damaged-893dedd83c523bdc)
 
 .
 
@@ -59,7 +58,7 @@ Dates, signature encoding, font names (crates/core, unit tests).
 | --- | --- |
 | An outline entry without a title is read not fatal | passed |
 
-### tests\ec_signatures.rs (target\release\deps\ec_signatures-06cda00ca2ad0ef9.exe)
+### tests/ec_signatures.rs (target/release/deps/ec_signatures-7d86af6dd0efec3d)
 
 .
 
@@ -69,14 +68,6 @@ Dates, signature encoding, font names (crates/core, unit tests).
 | A comment added later keeps an elliptic curve signature intact | passed |
 | Elliptic curve signatures are checked | passed |
 | Other curves are named as not checkable with their signer | passed |
-
-### tests\failed_save.rs (target\release\deps\failed_save-e3975971296d120c.exe)
-
-.
-
-| Test | Result |
-| --- | --- |
-| A failed save keeps the changes | passed |
 
 ### Engine, on real documents
 
@@ -146,6 +137,7 @@ Page store, printing, dark pages, the assistant's citations, page layout (crates
 | Saved signatures survive a restart | passed |
 | A cancel before the start ends the helper at once | passed |
 | Cancel ends a running helper | passed |
+| Shortcuts are written the way the system names them | passed |
 | Spreads pair pages the way a magazine does | passed |
 | Only the store package counts as the store app | passed |
 | Blending keeps white white and hits the endpoints | passed |
@@ -208,6 +200,7 @@ each line says which build it was done on.
 | Printing on a real printer, through the Windows print dialog | By the owner, with the Store app | 1.1.47 | Printed, through Windows' old print dialog, which the new Print window (below) replaces |
 | The Print window: opened on the made-up statement and on a test file with an A5 colour page and a landscape page | Script steps `printwindow`, `printpages`, `printfit`, `printgray`, `printnocomments`, `print=` through "Microsoft Print to PDF"; screenshots; the printed PDFs read with PyMuPDF | 1.1.59 | The Brother printer is chosen by default and shows "Ready"; two-sided is offered. All pages give 2 pages; page 2 alone without comments gives 1 page with the note left out and the rest the same; black and white has no coloured dot, colour has; "Fit to the paper" enlarges the A5 page; the landscape page is turned on portrait paper in the preview and the print alike |
 | The Print window on the Brother MFC-L8690CDW: the two-page colour test file | By the owner, through the new window | 1.1.60 | Printed fine |
+| Shared code on a system other than Windows (first step of the macOS port) | `cargo check --all-targets`, `cargo clippy` and `cargo test --release` on Linux in a cloud session, standing in for macOS; the Windows build was not run in this session | 1.1.65 | Builds; all 75 tests pass |
 
 ## Measurements
 
@@ -238,7 +231,7 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS and Linux: never built.
+- macOS: not built on a Mac yet; Linux builds and passes the tests (1.1.65). Neither can print yet.
 
 ## Known problems in this build
 

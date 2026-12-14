@@ -56,11 +56,24 @@ mod tests {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    /// A helper that does nothing for 30 seconds.
+    fn sleeper() -> Command {
+        if cfg!(windows) {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        }
+    }
+
     #[test]
     fn cancel_ends_a_running_helper() {
         let stopper = Stopper::default();
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        let mut cmd = sleeper();
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
         let mut out = stopper.start(&mut cmd).unwrap();
         let started = Instant::now();
         let s = stopper.clone();
@@ -79,8 +92,8 @@ mod tests {
     fn a_cancel_before_the_start_ends_the_helper_at_once() {
         let stopper = Stopper::default();
         stopper.cancel();
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        let mut cmd = sleeper();
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
         let started = Instant::now();
         let mut out = stopper.start(&mut cmd).unwrap();
         let _ = out.read_to_end(&mut Vec::new());

@@ -3465,6 +3465,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "hdrshot-egui-backend",
+ "libc",
  "lz4_flex",
  "rfd",
  "rogeha-core",

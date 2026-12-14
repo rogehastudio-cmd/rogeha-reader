@@ -8,7 +8,7 @@ use egui::{Color32, Rect, RichText, Stroke, StrokeKind, Vec2};
 use rogeha_core::{PageImage, Request};
 
 use super::ReaderApp;
-use super::print::win::{self, Abilities, Paper, Settings, Sides};
+use super::print::sys::{self, Abilities, Paper, Settings, Sides};
 use super::print::{Fit, Options, document_name, parse_pages, placement, to_gray, with_copies};
 
 /// Which pages to print.
@@ -82,21 +82,21 @@ const A4: (f32, f32) = (595.0, 842.0);
 impl PrintUi {
     /// Read the printers again; keep the one chosen before if it is still there.
     fn refresh(&mut self) {
-        let (printers, default) = win::printers();
+        let (printers, default) = sys::printers();
         self.printers = printers;
         let keep = self.printers.contains(&self.printer);
         if !keep {
             let pick = default.filter(|d| self.printers.contains(d)).or_else(|| self.printers.first().cloned());
             self.choose(pick.unwrap_or_default());
         } else {
-            self.status = win::status(&self.printer);
+            self.status = sys::status(&self.printer);
         }
     }
 
     fn choose(&mut self, printer: String) {
         self.printer = printer;
-        self.settings = win::settings(&self.printer);
-        self.status = win::status(&self.printer);
+        self.settings = sys::settings(&self.printer);
+        self.status = sys::status(&self.printer);
         self.read_printer();
     }
 
@@ -104,8 +104,8 @@ impl PrintUi {
     fn read_printer(&mut self) {
         match &self.settings {
             Some(settings) => {
-                self.abilities = win::abilities(&self.printer, settings);
-                self.paper = win::paper(&self.printer, settings);
+                self.abilities = sys::abilities(&self.printer, settings);
+                self.paper = sys::paper(&self.printer, settings);
             }
             None => {
                 self.abilities = Abilities::default();
@@ -404,7 +404,7 @@ impl ReaderApp {
         }
         if driver {
             if let Some(settings) = &self.printing.settings {
-                if let Some(changed) = win::driver_window(&self.printing.printer, settings) {
+                if let Some(changed) = sys::driver_window(&self.printing.printer, settings) {
                     self.printing.settings = Some(changed);
                     self.printing.read_printer();
                 }
@@ -425,7 +425,7 @@ impl ReaderApp {
         let p = &self.printing;
         let printer = to_file.as_ref().map_or(p.printer.clone(), |(printer, _)| (*printer).to_owned());
         let settings = match to_file {
-            Some(_) => win::settings(&printer),
+            Some(_) => sys::settings(&printer),
             None => p.settings.clone(),
         };
         let Some(settings) = settings else {
@@ -433,8 +433,8 @@ impl ReaderApp {
             return;
         };
         // Asked of the printer the job goes to, which is not the window's for a scripted check.
-        let gray = !p.colour || !win::abilities(&printer, &settings).colour;
-        let Some((hdc, driver_copies)) = win::open(&printer, &settings, p.copies, p.collate, p.sides, !gray) else {
+        let gray = !p.colour || !sys::abilities(&printer, &settings).colour;
+        let Some((hdc, driver_copies)) = sys::open(&printer, &settings, p.copies, p.collate, p.sides, !gray) else {
             self.error(format!("The printer \u{201c}{printer}\u{201d} could not be opened"));
             return;
         };
@@ -445,7 +445,7 @@ impl ReaderApp {
         self.print_busy = true;
         self.printing.open = false;
         self.info("Printing…");
-        self.worker.send(Request::WithEngine(Box::new(move |engine| win::run(engine, hdc, &options, &name, output.as_deref()))));
+        self.worker.send(Request::WithEngine(Box::new(move |engine| sys::run(engine, hdc, &options, &name, output.as_deref()))));
     }
 
     /// Scripted checks: set a choice in the Print window (`printpages=1-2`, `printfit=fill`,

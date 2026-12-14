@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.64 (1 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.65 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -192,7 +192,9 @@ A page goes to the printer as a picture, drawn by MuPDF at up to 300 dpi, so wha
 reader shows, comments and signatures included. To keep print jobs small, `print.rs` cuts the picture
 along its white space (between columns, lines and words) and sends only the pieces with ink: 16 grey
 levels for text, 256 for grey photos, colour only where there is colour. Cuts never run through ink,
-so no seam can show in letters. Windows only (GDI).
+so no seam can show in letters. Windows only (GDI). The Print window reaches the printer only through
+`print::sys`, which is the GDI code (`print::win`) on Windows; on other systems `sys` finds no printers
+and says printing is not available yet, so the rest of the reader builds and runs there.
 
 **The Print window** (`printwin.rs`) is the reader's own, not Windows' print dialog. On the left: the
 printer (from Windows' list, the default one first, with "Ready", "Offline" or the jobs waiting), the pages
@@ -406,8 +408,10 @@ names them.
 
 ## Known limits
 
-- Windows only so far. The engine and the window are portable; printing, installed fonts and
-  installation are written for Windows.
+- Windows only so far. The engine and the window are portable and build and test on macOS and Linux
+  (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
+  being ported the way Rogeha Capture was: the shared Rust code, with a native AppKit app (through
+  `objc2`) for the Mac. Shortcut hints already read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

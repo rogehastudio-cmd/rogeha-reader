@@ -163,9 +163,14 @@ impl Runner {
         if let Err(e) = gfx.surface.resize(w, h) {
             return self.fail(el, format!("Could not resize the window surface: {e}"));
         }
+        // Not `self.fail` while the buffer is out: on macOS and Linux the buffer keeps the
+        // surface (in `self.gfx`) borrowed until it is dropped, so only other fields can be set.
         let mut buffer = match gfx.surface.buffer_mut() {
             Ok(b) => b,
-            Err(e) => return self.fail(el, format!("Could not get the window surface: {e}")),
+            Err(e) => {
+                self.error = Some(format!("Could not get the window surface: {e}"));
+                return el.exit();
+            }
         };
         let frame_started = Instant::now();
         // Pages first, straight into the frame buffer; the UI is then blended on top.
@@ -207,7 +212,8 @@ impl Runner {
             eprintln!("frame_ms={:.2}", frame_started.elapsed().as_secs_f64() * 1000.0);
         }
         if let Err(e) = buffer.present() {
-            return self.fail(el, format!("Could not show the frame: {e}"));
+            self.error = Some(format!("Could not show the frame: {e}"));
+            return el.exit();
         }
         if !gfx.shown {
             gfx.shown = true;

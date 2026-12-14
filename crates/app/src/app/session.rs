@@ -327,7 +327,7 @@ impl ReaderApp {
                     if ui.selectable_label(active, name).on_hover_text(tab.path.display().to_string()).clicked() {
                         switch = Some(i);
                     }
-                    if ui.small_button("×").on_hover_text("Close this tab (Ctrl+W for the open one)").clicked() {
+                    if ui.small_button("×").on_hover_text(crate::app::keys("Close this tab (Ctrl+W for the open one)")).clicked() {
                         close = Some(i);
                     }
                     ui.add_space(8.0);

@@ -58,7 +58,15 @@ fn running(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    // Signal 0 only asks whether the process exists. EPERM: it exists but is someone else's.
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: kill with signal 0 sends nothing; it only checks the process number.
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(not(any(windows, unix)))]
 fn running(_pid: u32) -> bool {
     false
 }
