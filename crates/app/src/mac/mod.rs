@@ -1,0 +1,202 @@
+//! The macOS app, written in AppKit (through `objc2`) the way Rogeha Capture's Mac app is: a menu bar
+//! with the usual Mac shortcuts, and one window per document. The document engine (`rogeha_core`) is the
+//! same as on Windows; only the window around it is the Mac's own.
+//!
+//! This is the first step of the Mac app (see `docs/ARCHITECTURE.md`, "The macOS app"): open a PDF or
+//! EPUB from the File menu or the command line and page through it. Scrolling, the sidebar, editing and
+//! printing come in the next steps. Until then `--egui` starts the reader's shared egui window instead,
+//! which has every feature but is not a Mac app.
+
+mod document;
+
+use std::path::PathBuf;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventModifierFlags, NSMenu,
+    NSMenuItem, NSModalResponseOK, NSOpenPanel,
+};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL};
+
+pub(crate) use crate::install::app_name;
+
+/// The kinds of file the reader opens, by extension (as in the Windows file associations).
+pub(crate) const EXTENSIONS: [&str; 9] = ["pdf", "epub", "xps", "oxps", "cbz", "fb2", "mobi", "svg", "txt"];
+
+fn ns(text: &str) -> Retained<NSString> {
+    NSString::from_str(text)
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and Delegate implements no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaReaderAppDelegate"]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        /// A Mac app stays open with no window; the File menu opens the next document.
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn should_terminate_after_last_window_closed(&self, _app: &NSApplication) -> bool {
+            false
+        }
+
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            // Nothing given on the command line: ask for a file, as Preview does.
+            if !document::any_open() {
+                choose_and_open();
+            }
+        }
+    }
+
+    impl Delegate {
+        /// File > Open… (⌘O). The delegate is the last stop of the responder chain, so this works
+        /// with or without a document window in front.
+        #[unsafe(method(openDocument:))]
+        fn open_document(&self, _sender: Option<&AnyObject>) {
+            choose_and_open();
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: plain NSObject initialisation.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// Shows the open panel and opens what was chosen, each file in its own window.
+fn choose_and_open() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(true);
+    let types: Vec<Retained<NSString>> = EXTENSIONS.iter().map(|e| ns(e)).collect();
+    // File name extensions, as the older (still supported) call takes them; the newer one wants
+    // Uniform Type Identifiers, which EPUB and the comic formats do not all have.
+    #[allow(deprecated)]
+    panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+    NSApplication::sharedApplication(mtm).activate();
+    if panel.runModal() == NSModalResponseOK {
+        for url in panel.URLs().iter() {
+            if let Some(path) = url_path(&url) {
+                document::open(mtm, path);
+            }
+        }
+    }
+}
+
+fn url_path(url: &NSURL) -> Option<PathBuf> {
+    url.path().map(|p| PathBuf::from(p.to_string()))
+}
+
+/// A message in a sheet-less alert (for errors that belong to no window).
+pub(crate) fn message(title: &str, text: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&ns(title));
+    alert.setInformativeText(&ns(text));
+    NSApplication::sharedApplication(mtm).activate();
+    alert.runModal();
+}
+
+/// One menu entry: title, action (sent to the first responder that implements it), key, modifiers.
+type MenuEntry = (&'static str, Option<objc2::runtime::Sel>, &'static str, NSEventModifierFlags);
+
+fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
+    let bar = NSMenu::new(mtm);
+    let cmd = NSEventModifierFlags::Command;
+    let opt_cmd = NSEventModifierFlags::Command | NSEventModifierFlags::Option;
+    let name = app_name();
+    let about = format!("About {name}");
+    let hide = format!("Hide {name}");
+    let quit = format!("Quit {name}");
+    // Arrow keys as menu keys: the characters AppKit uses for them.
+    let (up, down) = ("\u{F700}", "\u{F701}");
+    let menus: [(&str, Vec<MenuEntry>); 5] = [
+        (name, vec![
+            (leak(about), Some(sel!(orderFrontStandardAboutPanel:)), "", cmd),
+            ("-", None, "", cmd),
+            (leak(hide), Some(sel!(hide:)), "h", cmd),
+            ("Hide Others", Some(sel!(hideOtherApplications:)), "h", opt_cmd),
+            ("Show All", Some(sel!(unhideAllApplications:)), "", cmd),
+            ("-", None, "", cmd),
+            (leak(quit), Some(sel!(terminate:)), "q", cmd),
+        ]),
+        ("File", vec![
+            ("Open…", Some(sel!(openDocument:)), "o", cmd),
+            ("-", None, "", cmd),
+            ("Close", Some(sel!(performClose:)), "w", cmd),
+        ]),
+        // For text boxes (the password question); the page view has no text selection yet.
+        ("Edit", vec![
+            ("Cut", Some(sel!(cut:)), "x", cmd),
+            ("Copy", Some(sel!(copy:)), "c", cmd),
+            ("Paste", Some(sel!(paste:)), "v", cmd),
+            ("Select All", Some(sel!(selectAll:)), "a", cmd),
+        ]),
+        ("Go", vec![
+            ("Previous Page", Some(sel!(previousPage:)), up, opt_cmd),
+            ("Next Page", Some(sel!(nextPage:)), down, opt_cmd),
+            ("-", None, "", cmd),
+            ("First Page", Some(sel!(firstPage:)), up, cmd),
+            ("Last Page", Some(sel!(lastPage:)), down, cmd),
+        ]),
+        ("Window", vec![
+            ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),
+            ("Zoom", Some(sel!(performZoom:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Bring All to Front", Some(sel!(arrangeInFront:)), "", cmd),
+        ]),
+    ];
+    let mut window_menu = None;
+    for (title, items) in menus {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns(title));
+        for (name, action, key, modifiers) in items {
+            if name == "-" {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+                continue;
+            }
+            // SAFETY: no target: the action goes to the first responder that implements it.
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(name), action, &ns(key)) };
+            item.setKeyEquivalentModifierMask(modifiers);
+            menu.addItem(&item);
+        }
+        let holder = NSMenuItem::new(mtm);
+        holder.setSubmenu(Some(&menu));
+        bar.addItem(&holder);
+        if title == "Window" {
+            window_menu = Some(menu);
+        }
+    }
+    (bar, window_menu.expect("the Window menu is in the list"))
+}
+
+/// Menu titles built at run time live as long as the app, which has one menu bar.
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// Runs the Mac app until it quits. `files` come from the command line.
+pub fn run(files: Vec<PathBuf>) {
+    let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let delegate = Delegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    let (menu, window_menu) = main_menu(mtm);
+    app.setMainMenu(Some(&menu));
+    app.setWindowsMenu(Some(&window_menu));
+    for file in files {
+        document::open(mtm, file);
+    }
+    app.activate();
+    app.run();
+    drop(delegate);
+}

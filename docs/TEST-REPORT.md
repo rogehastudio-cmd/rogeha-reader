@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.64 (commit `43a4069`, plus changes not yet committed) |
+| Version tested | 1.1.66 (commit `718dfc7`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 75 automated tests passed** |
@@ -201,6 +201,9 @@ each line says which build it was done on.
 | The Print window: opened on the made-up statement and on a test file with an A5 colour page and a landscape page | Script steps `printwindow`, `printpages`, `printfit`, `printgray`, `printnocomments`, `print=` through "Microsoft Print to PDF"; screenshots; the printed PDFs read with PyMuPDF | 1.1.59 | The Brother printer is chosen by default and shows "Ready"; two-sided is offered. All pages give 2 pages; page 2 alone without comments gives 1 page with the note left out and the rest the same; black and white has no coloured dot, colour has; "Fit to the paper" enlarges the A5 page; the landscape page is turned on portrait paper in the preview and the print alike |
 | The Print window on the Brother MFC-L8690CDW: the two-page colour test file | By the owner, through the new window | 1.1.60 | Printed fine |
 | Shared code on a system other than Windows (first step of the macOS port) | `cargo check --all-targets`, `cargo clippy` and `cargo test --release` on Linux in a cloud session, standing in for macOS; the Windows build was not run in this session | 1.1.65 | Builds; all 75 tests pass |
+| The shared code on a Mac (macOS port, step 1) | `cargo build --release` and `cargo test --release` on the Mac mini (Apple silicon, rustc 1.100.1) | 1.1.65 | Builds in about a minute with no warnings; all 75 tests pass (failed_save has no tests that run on macOS) |
+| The Mac app's window code (macOS port, step 2) | `cargo check` and `cargo clippy` for aarch64-apple-darwin in a cloud session, against a stand-in for the engine; the paging and fitting tests run only on a Mac | 1.1.67 | No errors or warnings. The app itself was not run in this session |
+| The Mac app on the Mac mini (macOS port, step 2) | Full clone built with `cargo build --release` and tested with `cargo test --release`; started on a one-page PDF from a shell and its window captured | 1.1.67 | Builds in 54 s with no warnings; all 77 tests pass. The window “test.pdf – Page 1 of 1” shows the page sharp and correct. Started from a shell, the app opened behind the front app, so its menu bar was not seen |
 
 ## Measurements
 
@@ -231,7 +234,8 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: not built on a Mac yet; Linux builds and passes the tests (1.1.65). Neither can print yet.
+- macOS: the Mac app (1.1.67) opens a document and pages through it; nothing else of the reader is in it yet. It
+  cannot print. Linux builds and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build
 

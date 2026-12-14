@@ -5,6 +5,8 @@ mod agent_host;
 mod app;
 mod icons;
 mod install;
+#[cfg(target_os = "macos")]
+mod mac;
 mod runner;
 mod theme;
 
@@ -42,12 +44,18 @@ fn main() {
     }
 
     let mut file: Option<PathBuf> = None;
+    // Every file named, for the Mac app (one window each); the shared window opens the first.
+    let mut files: Vec<PathBuf> = Vec::new();
+    // `--egui`: the shared window on a Mac too, which has every feature until the Mac app has them.
+    let mut egui_window = !cfg!(target_os = "macos");
     let mut bench = false;
     let mut size = [1100.0, 820.0];
     let mut dev = app::DevOptions::default();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--bench" {
+        if arg == "--egui" {
+            egui_window = true;
+        } else if arg == "--bench" {
             bench = true;
         } else if arg == "--screenshot" {
             // Developer option: save the window contents as a PPM image, then exit.
@@ -67,10 +75,20 @@ fn main() {
         } else if arg == "--script" {
             // Developer option: actions to run before the screenshot, e.g. "page=3;rotate;find=text;ai".
             dev.script = args.next().map(|s| s.to_string_lossy().into_owned());
-        } else if file.is_none() {
-            file = Some(PathBuf::from(arg));
+        } else {
+            files.push(PathBuf::from(&arg));
+            if file.is_none() {
+                file = Some(PathBuf::from(arg));
+            }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    if !egui_window {
+        mac::run(files);
+        return;
+    }
+    let _ = (egui_window, files);
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(install::app_name())
