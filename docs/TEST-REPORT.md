@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.70 (commit `f90e69c`, plus changes not yet committed) |
+| Version tested | 1.1.71 (commit `5fe625a`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 75 automated tests passed** |
@@ -204,7 +204,8 @@ each line says which build it was done on.
 | The shared code on a Mac (macOS port, step 1) | `cargo build --release` and `cargo test --release` on the Mac mini (Apple silicon, rustc 1.100.1) | 1.1.65 | Builds in about a minute with no warnings; all 75 tests pass (failed_save has no tests that run on macOS) |
 | The Mac app's window code (macOS port, step 2) | `cargo check` and `cargo clippy` for aarch64-apple-darwin in a cloud session, against a stand-in for the engine; the paging and fitting tests run only on a Mac | 1.1.67 | No errors or warnings. The app itself was not run in this session |
 | The Mac app on the Mac mini (macOS port, step 2) | Full clone built with `cargo build --release` and tested with `cargo test --release`; started on a one-page PDF from a shell and its window captured | 1.1.67 | Builds in 54 s with no warnings; all 77 tests pass. The window “test.pdf – Page 1 of 1” shows the page sharp and correct. Started from a shell, the app opened behind the front app, so its menu bar was not seen |
-| The Mac app, step 3 (scrolling, zoom, Finder) on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a 6-page PDF opened with `open -a` (the Finder path); window captured | 1.1.70 | Builds in 55 s, no warnings; all 80 tests pass, the 7 Mac tests with them. The app came to the front; “rr-test.pdf – Page 1 of 6”, page 1 fills the width, the scroll bar fits 6 pages; menus Rogeha Reader, File, Edit, View, Go, Window. A horizontal scroll bar showed at Zoom to Width (fixed in 1.1.71). Scrolling and pinch were not tried: no keys or gestures could be sent |
+| The Mac app, step 3 (scrolling, zoom, Finder) on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a 6-page PDF opened with `open -a` (the Finder path); window captured | 1.1.70 | Builds in 55 s, no warnings; all 80 tests pass, the 7 Mac tests with them. The app came to the front; “rr-test.pdf – Page 1 of 6”, page 1 fills the width, the scroll bar fits 6 pages; menus Rogeha Reader, File, Edit, View, Go, Window. A horizontal scroll bar showed at Zoom to Width (see the next rows). Scrolling and pinch were not tried: no keys or gestures could be sent |
+| Zoom to Width with a mouse connected (classic scroll bars), first fix | The same run again on the Mac mini | 1.1.71 | Builds, tests pass; the horizontal scroll bar was still there, a few points of overflow. Fixed again in 1.1.72: the vertical bar's width is taken off before fitting, and a fit within half a point counts as fitting (new layout test) |
 
 ## Measurements
 

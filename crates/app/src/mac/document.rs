@@ -18,7 +18,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent,
     NSEventModifierFlags, NSGraphicsContext, NSRectFill, NSResponder, NSScreen, NSScrollView, NSSecureTextField,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSControlSize, NSScroller, NSScrollerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -287,21 +287,27 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
     let at = at.unwrap_or(CGPoint { x: visible.origin.x, y: visible.origin.y });
     let offset = (at.x - visible.origin.x, at.y - visible.origin.y);
     let anchor = if d.layout.pages.is_empty() { None } else { d.layout.anchor(at.x, at.y) };
-    // Twice at most: a column taller than the window brings a vertical scroll bar (with a mouse, the
-    // bar takes room), which makes the window narrower than the width the pages were fitted to.
-    for _ in 0..2 {
-        let view_width = d.scroll.contentSize().width;
+    // With a mouse (classic scroll bars), a column taller than the window brings a vertical scroll
+    // bar that takes room from the width: fit to what is left then. Overlay scroll bars take none.
+    let frame = d.scroll.frame().size;
+    let bar = if d.scroll.scrollerStyle() == NSScrollerStyle::Legacy {
+        NSScroller::scrollerWidthForControlSize_scrollerStyle(NSControlSize::Regular, NSScrollerStyle::Legacy, d.view.mtm())
+    } else {
+        0.0
+    };
+    let place = |view_width: f64| {
         let zoom = match d.zoom {
             Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
             Zoom::Set(z) => z,
         };
-        d.layout = layout::layout(&info.page_sizes, zoom, view_width);
-        d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
-        d.scroll.tile();
-        if d.scroll.contentSize().width >= view_width - 0.5 {
-            break;
-        }
+        layout::layout(&info.page_sizes, zoom, view_width)
+    };
+    let mut new = place(frame.width);
+    if bar > 0.0 && new.height > frame.height {
+        new = place(frame.width - bar);
     }
+    d.layout = new;
+    d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
     if let Some((x, y)) = anchor.and_then(|a| d.layout.point(a)) {
         d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
     }

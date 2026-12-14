@@ -37,7 +37,10 @@ pub struct Layout {
 /// The pages of `sizes` (PDF points) at `zoom`, in a window `view_width` points wide.
 pub fn layout(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
     let widest = sizes.iter().map(|s| s.0 as f64).fold(0.0, f64::max) * zoom;
-    let width = view_width.max(widest + 2.0 * PAD);
+    // Within half a point counts as fitting: the zoom that fits a page to the window comes back from
+    // a division a hair wider than the window, which would bring a horizontal scroll bar.
+    let column = widest + 2.0 * PAD;
+    let width = if column <= view_width + 0.5 { view_width } else { column.ceil() };
     let mut y = PAD;
     let pages = sizes
         .iter()
@@ -121,6 +124,16 @@ mod tests {
         let l = layout(&[A4], 2.0, 600.0);
         assert_eq!(l.width, 1190.0 + 2.0 * PAD);
         assert_eq!(l.pages[0].x, PAD);
+    }
+
+    #[test]
+    fn pages_fitted_to_the_width_are_never_wider_than_the_window() {
+        for view_width in [480.0, 593.0, 777.7, 1013.0, 1279.5] {
+            for page in [A4, (612.0, 792.0), (419.53, 595.28), (1000.1, 700.0)] {
+                let l = layout(&[page], fit_width(&[page], view_width), view_width);
+                assert_eq!(l.width, view_width, "{page:?} in {view_width}");
+            }
+        }
     }
 
     #[test]
