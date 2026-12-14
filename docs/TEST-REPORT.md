@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.66 (commit `718dfc7`, plus changes not yet committed) |
+| Version tested | 1.1.72 (commit `089f4c8`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 75 automated tests passed** |
@@ -204,6 +204,10 @@ each line says which build it was done on.
 | The shared code on a Mac (macOS port, step 1) | `cargo build --release` and `cargo test --release` on the Mac mini (Apple silicon, rustc 1.100.1) | 1.1.65 | Builds in about a minute with no warnings; all 75 tests pass (failed_save has no tests that run on macOS) |
 | The Mac app's window code (macOS port, step 2) | `cargo check` and `cargo clippy` for aarch64-apple-darwin in a cloud session, against a stand-in for the engine; the paging and fitting tests run only on a Mac | 1.1.67 | No errors or warnings. The app itself was not run in this session |
 | The Mac app on the Mac mini (macOS port, step 2) | Full clone built with `cargo build --release` and tested with `cargo test --release`; started on a one-page PDF from a shell and its window captured | 1.1.67 | Builds in 54 s with no warnings; all 77 tests pass. The window “test.pdf – Page 1 of 1” shows the page sharp and correct. Started from a shell, the app opened behind the front app, so its menu bar was not seen |
+| The Mac app, step 3 (scrolling, zoom, Finder) on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a 6-page PDF opened with `open -a` (the Finder path); window captured | 1.1.70 | Builds in 55 s, no warnings; all 80 tests pass, the 7 Mac tests with them. The app came to the front; “rr-test.pdf – Page 1 of 6”, page 1 fills the width, the scroll bar fits 6 pages; menus Rogeha Reader, File, Edit, View, Go, Window. A horizontal scroll bar showed at Zoom to Width (see the next rows). Scrolling and pinch were not tried: no keys or gestures could be sent |
+| Zoom to Width with a mouse connected (classic scroll bars), first fix | The same run again on the Mac mini | 1.1.71 | Builds, tests pass; the horizontal scroll bar was still there, a few points of overflow. A fit within half a point now counts as fitting (new layout test) |
+| Zoom to Width with classic scroll bars, second fix; opening from Finder at launch | The same run again on the Mac mini | 1.1.72 | Tests pass (37 in the reader); the horizontal scroll bar was still there. The first `open -a` showed an empty open panel instead of the file (Finder's file came after the app had finished starting); a second `open -a` opened it. Both are changed in 1.1.73: the pages are fitted again when the clip view changes size, and the open panel waits for AppKit's word that no file came |
+| The Mac app, step 3, final check on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; three cold launches with `open -a` on a 6-page PDF; one cold launch without a file, twice; window captured | 1.1.73 | Builds in 60 s, no warnings; tests pass. All three launches opened the document in front, no open panel. Zoom to Width: no horizontal scroll bar, even margins beside the vertical one. Without a file the open panel came after about 2 s; on a first try started 1 s after quitting, none had come within 3 s |
 
 ## Measurements
 
