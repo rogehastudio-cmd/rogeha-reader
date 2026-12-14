@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.78 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.82 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -194,12 +194,17 @@ starts `mac::run` instead of the egui window; `--egui` starts the egui window th
 feature until the Mac app has them.
 
 - `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
-  with Open… ⌘O and Close ⌘W; Edit for text boxes, with Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G;
+  with Open… ⌘O, Open Recent and Close ⌘W; Edit for text boxes, with Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G;
   View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Actual Size ⌘0, Zoom to Width ⌘9,
   Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
   no target, so their actions go up the responder chain: the window's delegate has the window's commands
   (so they work also with the focus in the find field or the sidebar), Show Sidebar is the split view
-  controller's own, and the application delegate has Open…. Files opened from Finder arrive at the delegate
+  controller's own, and the application delegate has Open… and Open Recent. Open Recent is filled each
+  time it opens (the delegate is its menu's delegate): the recent files that still exist, two of the same
+  name with their folders, and Clear Menu. When the app quits, each window's place and the list of open
+  windows are written (`applicationWillTerminate:`, as no window closes one by one then). At the next
+  launch those windows come back when the person keeps windows at quit (System Settings > Desktop & Dock,
+  the `NSQuitAlwaysKeepsWindows` default), as in Preview. Files opened from Finder arrive at the delegate
   (`application:openURLs:`), sometimes only after the app has finished starting. The open panel is shown
   only when AppKit says the app started without a file (`applicationOpenUntitledFile:`, also on a click
   on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
@@ -207,7 +212,9 @@ feature until the Mac app has them.
   The thread wakes the main thread through the main dispatch queue. The window's content is an
   `NSSplitViewController`: the sidebar item on the left, and on the right the page area (the find bar
   over the pages). The window's delegate is also the table of contents' data source and the find
-  field's delegate. The pages scroll in an
+  field's delegate. All document windows share one tabbing identifier, so they become tabs of one window
+  when the person prefers tabs (System Settings > Desktop & Dock) or uses Window > Merge All Windows,
+  whose items AppKit adds itself. The pages scroll in an
   `NSScrollView`; its document view draws only the pages in the area AppKit asks for, and asks the
   thread for the pages on screen at the screen's own scale (Retina: two pixels per point). A page whose
   picture at the new scale is not ready shows its last one, stretched; pictures of pages more than two
@@ -232,6 +239,12 @@ feature until the Mac app has them.
   its page and the current one gets the find colour (multiplied, so the letters stay readable); a place
   out of view is scrolled to a third of the way down, as on Windows. A change to the document drops the
   places found.
+- `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
+  quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
+  form as the egui window keeps its recent files, so both share them; the file is read again before each
+  write and only the Mac app's keys (`recent`, `mac_windows`) are changed. A document reopens at its
+  page and zoom (a zoom set by hand, or fitted to the width) and goes to the top of the list when it
+  opens and when its window closes.
 - `mac/layout.rs`: where the pages go (one centred column, 16 points around it and 12 between pages),
   where the sidebar's thumbnails go (fitted to the sidebar's width, at most half size, with room for the
   page numbers), the zoom that fits the widest page to the window, the zoom steps (25 % to 400 %), and anchors that keep
@@ -241,7 +254,7 @@ feature until the Mac app has them.
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-Tabs, recent files, saving, editing, printing, the sandbox and the App Store package come in the next
+Saving, editing, printing, the sandbox and the App Store package come in the next
 steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
@@ -469,7 +482,7 @@ names them.
 - Windows only so far. The engine and the window are portable and build and test on macOS and Linux
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
-  Finder, scrolls and zooms through them, and has the sidebar (thumbnails, table of contents) and Find. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, and tabs. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

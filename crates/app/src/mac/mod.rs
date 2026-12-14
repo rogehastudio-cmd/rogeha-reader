@@ -11,18 +11,20 @@
 mod document;
 mod find;
 mod layout;
+mod places;
 mod sidebar;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventModifierFlags, NSMenu,
-    NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel,
 };
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, NSUserDefaults};
 
 pub(crate) use crate::install::app_name;
 
@@ -64,6 +66,14 @@ define_class!(
             // To the front, also when started from a terminal (which keeps the focus otherwise).
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            reopen_windows(self.mtm());
+        }
+
+        /// Quitting closes no window one by one: each document's place, and which were open, are
+        /// written here.
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            places::quitting(document::all_places());
         }
 
         /// AppKit asks this only when the app started without a file to open (Finder's files can arrive
@@ -87,7 +97,29 @@ define_class!(
         }
     }
 
+    /// File > Open Recent, filled each time it opens.
+    unsafe impl NSMenuDelegate for Delegate {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            fill_recent(self.mtm(), menu);
+        }
+    }
+
     impl Delegate {
+        #[unsafe(method(openRecent:))]
+        fn open_recent(&self, sender: Option<&AnyObject>) {
+            let index = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()).map(|item| item.tag());
+            let path = index.and_then(|i| RECENT.with(|r| r.borrow().get(usize::try_from(i).ok()?).cloned()));
+            if let Some(path) = path {
+                document::open(self.mtm(), path);
+            }
+        }
+
+        #[unsafe(method(clearRecent:))]
+        fn clear_recent(&self, _sender: Option<&AnyObject>) {
+            places::clear_recent();
+        }
+
         /// File > Open… (⌘O). The delegate is the last stop of the responder chain, so this works
         /// with or without a document window in front.
         #[unsafe(method(openDocument:))]
@@ -101,6 +133,65 @@ impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: plain NSObject initialisation.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// As many files as File > Open Recent shows.
+const RECENT_IN_MENU: usize = 15;
+
+thread_local! {
+    /// The files in File > Open Recent, by their items' tags.
+    static RECENT: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Fills File > Open Recent with the recent files that still exist, then Clear Menu.
+fn fill_recent(mtm: MainThreadMarker, menu: &NSMenu) {
+    menu.removeAllItems();
+    let paths: Vec<PathBuf> = places::recent().into_iter().map(|p| p.path).filter(|p| p.exists()).take(RECENT_IN_MENU).collect();
+    let titles = recent_titles(&paths);
+    for (i, (path, title)) in paths.iter().zip(titles).enumerate() {
+        // SAFETY: no target: the action goes up the responder chain to the application delegate.
+        let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(&title), Some(sel!(openRecent:)), &ns("")) };
+        item.setTag(i as isize);
+        item.setToolTip(Some(&ns(&path.to_string_lossy())));
+        menu.addItem(&item);
+    }
+    if !paths.is_empty() {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+    // With no action the item is greyed out, as Clear Menu is in an empty Open Recent.
+    let action = (!paths.is_empty()).then_some(sel!(clearRecent:));
+    // SAFETY: as above.
+    let clear = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns("Clear Menu"), action, &ns("")) };
+    menu.addItem(&clear);
+    RECENT.with(|r| *r.borrow_mut() = paths);
+}
+
+/// The file names for Open Recent; two files of the same name also show their folders, as Finder's
+/// own recent items do.
+fn recent_titles(paths: &[PathBuf]) -> Vec<String> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
+    paths
+        .iter()
+        .map(|p| {
+            let same = paths.iter().filter(|q| name(q) == name(p)).count() > 1;
+            let folder = p.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().into_owned());
+            match folder {
+                Some(folder) if same => format!("{} \u{2014} {folder}", name(p)),
+                _ => name(p),
+            }
+        })
+        .collect()
+}
+
+/// The windows open when the app last quit come back, as in Preview, when the person keeps windows
+/// (System Settings > Desktop & Dock > "Close windows when quitting an application" off).
+fn reopen_windows(mtm: MainThreadMarker) {
+    if !NSUserDefaults::standardUserDefaults().boolForKey(&ns("NSQuitAlwaysKeepsWindows")) {
+        return;
+    }
+    for path in places::open_windows().into_iter().filter(|p| p.exists()) {
+        document::open(mtm, path);
     }
 }
 
@@ -142,7 +233,7 @@ pub(crate) fn message(title: &str, text: &str) {
 /// One menu entry: title, action (sent to the first responder that implements it), key, modifiers.
 type MenuEntry = (&'static str, Option<objc2::runtime::Sel>, &'static str, NSEventModifierFlags);
 
-fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
+fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, Retained<NSMenu>) {
     let bar = NSMenu::new(mtm);
     let cmd = NSEventModifierFlags::Command;
     let opt_cmd = NSEventModifierFlags::Command | NSEventModifierFlags::Option;
@@ -209,6 +300,7 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
     let mut window_menu = None;
     for (title, items) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns(title));
+        let file = title == "File";
         for (name, action, key, modifiers) in items {
             if name == "-" {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -218,6 +310,9 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
             let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(name), action, &ns(key)) };
             item.setKeyEquivalentModifierMask(modifiers);
             menu.addItem(&item);
+            if file && action == Some(sel!(openDocument:)) {
+                menu.addItem(&open_recent_item(mtm, delegate));
+            }
         }
         let holder = NSMenuItem::new(mtm);
         holder.setSubmenu(Some(&menu));
@@ -227,6 +322,16 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
         }
     }
     (bar, window_menu.expect("the Window menu is in the list"))
+}
+
+/// File > Open Recent: a submenu that the application delegate fills each time it opens.
+fn open_recent_item(mtm: MainThreadMarker, delegate: &Delegate) -> Retained<NSMenuItem> {
+    let recent = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("Open Recent"));
+    recent.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+    let holder = NSMenuItem::new(mtm);
+    holder.setTitle(&ns("Open Recent"));
+    holder.setSubmenu(Some(&recent));
+    holder
 }
 
 /// Menu titles built at run time live as long as the app, which has one menu bar.
@@ -241,7 +346,7 @@ pub fn run(files: Vec<PathBuf>) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = Delegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let (menu, window_menu) = main_menu(mtm);
+    let (menu, window_menu) = main_menu(mtm, &delegate);
     app.setMainMenu(Some(&menu));
     app.setWindowsMenu(Some(&window_menu));
     for file in files {
@@ -249,4 +354,15 @@ pub fn run(files: Vec<PathBuf>) {
     }
     app.run();
     drop(delegate);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_files_of_the_same_name_show_their_folders() {
+        let paths = [PathBuf::from("/a/Report.pdf"), PathBuf::from("/b/Report.pdf"), PathBuf::from("/a/Book.epub")];
+        assert_eq!(recent_titles(&paths), ["Report.pdf \u{2014} a", "Report.pdf \u{2014} b", "Book.epub"]);
+    }
 }
