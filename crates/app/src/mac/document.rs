@@ -3,6 +3,9 @@
 //! reach the main thread through the main dispatch queue. Only the pages on screen are asked for, at the
 //! screen's own scale; a page whose new picture is not ready yet shows its last one, stretched.
 //!
+//! The window's content is a split view controller: the sidebar (`sidebar.rs`) on the left, and on the
+//! right the pages with the find bar above them (`find.rs`).
+//!
 //! AppKit may draw a window while a dialog of it is open (the password question runs its own event loop),
 //! so a document is never borrowed across a dialog, and drawing uses `try_borrow_mut`, as in Rogeha
 //! Capture's editor.
@@ -13,22 +16,27 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent,
-    NSEventModifierFlags, NSGraphicsContext, NSRectFill, NSResponder, NSScreen, NSScrollView, NSSecureTextField,
-    NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCompositingOperation,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
+    NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSRectFill,
+    NSRectFillUsingOperation, NSResponder, NSScreen, NSScrollView, NSSearchFieldDelegate, NSSecureTextField,
+    NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
+    NSViewController, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData, CGColorSpace, CGContext, CGImage,
     CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSURL};
-use rogeha_core::{DocInfo, Event, PageRgb, RenderKey, Request, Worker};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL};
+use rogeha_core::{DocInfo, Event, PageImage, PageRgb, RenderKey, Request, Worker};
 
+use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
+use super::sidebar::{self, Mode, Sidebar};
 use super::{message, ns};
 
 /// How the zoom is chosen: from the window's width, or set by the person.
@@ -41,21 +49,33 @@ enum Zoom {
 /// Pages this far (in pages) outside the window keep their pictures.
 const KEEP_AROUND: usize = 2;
 
-struct Document {
+pub(super) struct Document {
+    id: usize,
     path: PathBuf,
-    worker: Worker,
-    window: Retained<NSWindow>,
-    scroll: Retained<NSScrollView>,
-    view: Retained<PageView>,
-    info: Option<DocInfo>,
+    pub(super) worker: Worker,
+    pub(super) window: Retained<NSWindow>,
+    /// Holds the sidebar and the page area.
+    _split: Retained<NSSplitViewController>,
+    _main: Retained<NSViewController>,
+    /// The page area: the find bar over the scrolling pages.
+    pub(super) main: Retained<NSView>,
+    pub(super) scroll: Retained<NSScrollView>,
+    pub(super) view: Retained<PageView>,
+    pub(super) info: Option<DocInfo>,
     zoom: Zoom,
-    layout: Layout,
+    pub(super) layout: Layout,
     /// Each page's picture and the render it came from.
     images: HashMap<usize, (RenderKey, CFRetained<CGImage>)>,
+    /// The pages on screen that need a picture, and the thumbnails in view that need one.
+    pages_wanted: Vec<RenderKey>,
+    pub(super) thumbs_wanted: Vec<RenderKey>,
     /// The renders last asked for, so they are asked for once.
-    wanted: Vec<RenderKey>,
-    /// The page shown in the subtitle.
-    shown: Option<usize>,
+    sent: Vec<RenderKey>,
+    /// The page at the top of the window: shown in the subtitle, marked in the sidebar.
+    pub(super) shown: Option<usize>,
+    pub(super) sidebar: Sidebar,
+    pub(super) find: FindBar,
+    pub(super) search: Search,
 }
 
 thread_local! {
@@ -71,7 +91,7 @@ fn get(id: usize) -> Option<Rc<RefCell<Document>>> {
 }
 
 /// Runs `f` on document `id` unless it is gone or busy further up the stack.
-fn with<R>(id: usize, f: impl FnOnce(&mut Document) -> R) -> Option<R> {
+pub(super) fn with<R>(id: usize, f: impl FnOnce(&mut Document) -> R) -> Option<R> {
     let rc = get(id)?;
     let mut d = rc.try_borrow_mut().ok()?;
     Some(f(&mut d))
@@ -83,7 +103,7 @@ pub(super) fn any_open() -> bool {
 
 // ----- The page view (the scroll view's document view) -----
 
-struct ViewIvars {
+pub(super) struct ViewIvars {
     id: usize,
 }
 
@@ -93,7 +113,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "RogehaReaderPageView"]
     #[ivars = ViewIvars]
-    struct PageView;
+    pub(super) struct PageView;
 
     impl PageView {
         /// Top left origin: the first page at the top.
@@ -134,46 +154,6 @@ define_class!(
             let Some(zoom) = with(id, |d| d.layout.zoom) else { return };
             set_zoom(id, Zoom::Set(zoom * (1.0 + event.magnification())), Some(at));
         }
-
-        #[unsafe(method(nextPage:))]
-        fn next_page(&self, _sender: Option<&AnyObject>) {
-            go(self.ivars().id, Step::Next);
-        }
-
-        #[unsafe(method(previousPage:))]
-        fn previous_page(&self, _sender: Option<&AnyObject>) {
-            go(self.ivars().id, Step::Previous);
-        }
-
-        #[unsafe(method(firstPage:))]
-        fn first_page(&self, _sender: Option<&AnyObject>) {
-            go(self.ivars().id, Step::First);
-        }
-
-        #[unsafe(method(lastPage:))]
-        fn last_page(&self, _sender: Option<&AnyObject>) {
-            go(self.ivars().id, Step::Last);
-        }
-
-        #[unsafe(method(zoomIn:))]
-        fn zoom_in(&self, _sender: Option<&AnyObject>) {
-            step_zoom(self.ivars().id, true);
-        }
-
-        #[unsafe(method(zoomOut:))]
-        fn zoom_out(&self, _sender: Option<&AnyObject>) {
-            step_zoom(self.ivars().id, false);
-        }
-
-        #[unsafe(method(zoomToActualSize:))]
-        fn zoom_actual(&self, _sender: Option<&AnyObject>) {
-            set_zoom(self.ivars().id, Zoom::Set(1.0), None);
-        }
-
-        #[unsafe(method(zoomToFit:))]
-        fn zoom_fit(&self, _sender: Option<&AnyObject>) {
-            set_zoom(self.ivars().id, Zoom::FitWidth, None);
-        }
     }
 );
 
@@ -197,6 +177,11 @@ fn key(view: &PageView, event: &NSEvent) -> bool {
         return false;
     }
     let id = view.ivars().id;
+    // Escape closes the find bar.
+    if event.keyCode() == 53 && with(id, |d| !d.find.bar.isHidden()).unwrap_or(false) {
+        find::hide(id);
+        return true;
+    }
     let screen = (view.visibleRect().size.height - 40.0).max(40.0);
     let back = flags.contains(NSEventModifierFlags::Shift);
     match event.keyCode() {
@@ -248,8 +233,14 @@ fn top_page(d: &Document) -> usize {
 }
 
 fn go(id: usize, step: Step) {
+    if let Some(page) = with(id, |d| step_page(top_page(d), d.layout.pages.len(), step)) {
+        go_to_page(id, page);
+    }
+}
+
+/// Scrolls the top of `page` to the top of the window.
+pub(super) fn go_to_page(id: usize, page: usize) {
     let target = with(id, |d| {
-        let page = step_page(top_page(d), d.layout.pages.len(), step);
         let top = d.layout.pages.get(page)?.y - layout::GAP / 2.0;
         Some((d.view.clone(), top))
     })
@@ -324,23 +315,24 @@ fn draw(view: &PageView, dirty: CGRect) {
         };
         // Ask for the pages on screen that are not drawn at this scale yet, nearest the top first.
         let on_screen = d.layout.pages_in(visible.origin.y, visible.origin.y + visible.size.height);
-        let wanted: Vec<RenderKey> =
+        d.pages_wanted =
             on_screen.clone().map(key).filter(|k| d.images.get(&k.page).map(|(have, _)| have) != Some(k)).collect();
-        if wanted != d.wanted {
-            d.worker.send(Request::Want(wanted.clone()));
-            d.wanted = wanted;
-        }
+        send_wanted(d);
         // Forget pictures of pages far from the window.
         let keep = on_screen.start.saturating_sub(KEEP_AROUND)..on_screen.end + KEEP_AROUND;
         d.images.retain(|page, _| keep.contains(page));
         show_page_number(d);
         let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
-        Some(in_dirty.map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()))).collect::<Vec<_>>())
+        Some(
+            in_dirty
+                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p)))
+                .collect::<Vec<_>>(),
+        )
     })
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image) in pages {
+    for (r, image, marks) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -352,13 +344,61 @@ fn draw(view: &PageView, dirty: CGRect) {
         CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
         CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
         CGContext::restore_g_state(Some(&ctx));
+        draw_marks(&marks);
     }
 }
 
-/// A rendered page as a Core Graphics image (RGB, the fourth byte unused).
+/// The places found by Find: all of them in a light yellow, the current one in the find colour. They
+/// are multiplied with the page, so the letters under them stay black.
+fn draw_marks(marks: &[(CGRect, bool)]) {
+    if marks.is_empty() {
+        return;
+    }
+    let others = NSColor::systemYellowColor().colorWithAlphaComponent(0.35);
+    let current = NSColor::findHighlightColor();
+    for (rect, is_current) in marks {
+        if *is_current { &current } else { &others }.set();
+        NSRectFillUsingOperation(*rect, NSCompositingOperation::Multiply);
+    }
+}
+
+/// Asks the document thread for the pages on screen and then the thumbnails in view, when that changed.
+pub(super) fn send_wanted(d: &mut Document) {
+    let wanted: Vec<RenderKey> = d.pages_wanted.iter().chain(&d.thumbs_wanted).copied().collect();
+    if wanted != d.sent {
+        d.worker.send(Request::Want(wanted.clone()));
+        d.sent = wanted;
+    }
+}
+
+/// A rendered page as a Core Graphics image.
 fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
-    let (w, h) = (page.width, page.height);
-    if w == 0 || h == 0 || page.rgb.len() < w * h * 3 {
+    if page.rgb.len() < page.width * page.height * 3 {
+        return None;
+    }
+    bitmap(page.width, page.height, |out| {
+        for (to, from) in out.chunks_exact_mut(4).zip(page.rgb.chunks_exact(3)) {
+            to[..3].copy_from_slice(from);
+            to[3] = 255;
+        }
+    })
+}
+
+/// A thumbnail (one 0x00RRGGBB number per pixel) as a Core Graphics image.
+fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
+    if image.pixels.len() < image.width * image.height {
+        return None;
+    }
+    bitmap(image.width, image.height, |out| {
+        for (to, &p) in out.chunks_exact_mut(4).zip(&image.pixels) {
+            to.copy_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
+        }
+    })
+}
+
+/// A `w` × `h` image whose pixels `fill` writes, four bytes each: red, green, blue and one unused.
+fn bitmap(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained<CGImage>> {
+    if w == 0 || h == 0 {
         return None;
     }
     // SAFETY: the bitmap context allocates and owns its memory (w × h × 4 bytes, as asked), which is
@@ -371,11 +411,7 @@ fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
         if data.is_null() {
             return None;
         }
-        let out = std::slice::from_raw_parts_mut(data, w * h * 4);
-        for (to, from) in out.chunks_exact_mut(4).zip(page.rgb.chunks_exact(3)) {
-            to[..3].copy_from_slice(from);
-            to[3] = 255;
-        }
+        fill(std::slice::from_raw_parts_mut(data, w * h * 4));
         CGBitmapContextCreateImage(Some(&context))
     }
 }
@@ -390,11 +426,12 @@ fn show_page_number(d: &mut Document) {
     d.shown = page;
     let text = page.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
     d.window.setSubtitle(&ns(&text));
+    sidebar::current_changed(d, d.id);
 }
 
 // ----- The window -----
 
-struct DelegateIvars {
+pub(super) struct DelegateIvars {
     id: usize,
 }
 
@@ -404,7 +441,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "RogehaReaderWindowDelegate"]
     #[ivars = DelegateIvars]
-    struct WindowDelegate;
+    pub(super) struct WindowDelegate;
 
     unsafe impl NSObjectProtocol for WindowDelegate {}
 
@@ -413,9 +450,58 @@ define_class!(
         fn window_will_close(&self, _notification: &NSNotification) {
             closed(self.ivars().id);
         }
-
     }
 
+    unsafe impl NSControlTextEditingDelegate for WindowDelegate {
+        /// The find field: Escape closes the bar (instead of only emptying the field).
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn text_command(&self, _control: &NSControl, _text_view: &AnyObject, command: Sel) -> bool {
+            let escape = command == sel!(cancelOperation:);
+            if escape {
+                find::hide(self.ivars().id);
+            }
+            escape
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for WindowDelegate {}
+
+    unsafe impl NSSearchFieldDelegate for WindowDelegate {}
+
+    /// The table of contents (`sidebar.rs` keeps its headings).
+    unsafe impl NSOutlineViewDataSource for WindowDelegate {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn child_count(&self, _view: &NSOutlineView, item: Option<&AnyObject>) -> isize {
+            sidebar::child_count(self.ivars().id, item)
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(&self, _view: &NSOutlineView, index: isize, item: Option<&AnyObject>) -> Retained<AnyObject> {
+            sidebar::child(self.ivars().id, index, item)
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(&self, _view: &NSOutlineView, item: &AnyObject) -> bool {
+            sidebar::expandable(self.ivars().id, item)
+        }
+
+        #[unsafe(method_id(outlineView:objectValueForTableColumn:byItem:))]
+        fn value(&self, _view: &NSOutlineView, _column: Option<&NSTableColumn>, item: Option<&AnyObject>) -> Option<Retained<NSString>> {
+            sidebar::title(self.ivars().id, item)
+        }
+    }
+
+    unsafe impl NSOutlineViewDelegate for WindowDelegate {
+        /// A heading reached with the arrow keys (or clicked).
+        #[unsafe(method(outlineViewSelectionDidChange:))]
+        fn selection_changed(&self, _notification: &NSNotification) {
+            sidebar::contents_chosen(self.ivars().id);
+        }
+    }
+
+    /// The window's menu commands. They are here, not on the page view, so they work wherever the focus
+    /// is in the window (the find field, the sidebar): the window's delegate comes after its views in
+    /// the responder chain.
     impl WindowDelegate {
         /// The window or its scroll bars changed the room for the pages: a new width may need a new
         /// zoom (fit to width) and a new column of pages.
@@ -428,8 +514,126 @@ define_class!(
                 with(id, |d| relayout(d, None));
             });
         }
+
+        /// The sidebar changed width (or opened): the thumbnails are fitted again.
+        #[unsafe(method(thumbsChanged:))]
+        fn thumbs_changed(&self, _notification: &NSNotification) {
+            let id = self.ivars().id;
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                with(id, sidebar::relayout);
+            });
+        }
+
+        /// A click on a heading, also on the one already chosen.
+        #[unsafe(method(contentsClicked:))]
+        fn contents_clicked(&self, _sender: Option<&AnyObject>) {
+            sidebar::contents_chosen(self.ivars().id);
+        }
+
+        #[unsafe(method(showThumbnails:))]
+        fn show_thumbnails(&self, _sender: Option<&AnyObject>) {
+            sidebar::show(self.ivars().id, Mode::Thumbnails);
+        }
+
+        #[unsafe(method(showContents:))]
+        fn show_contents(&self, _sender: Option<&AnyObject>) {
+            sidebar::show(self.ivars().id, Mode::Contents);
+        }
+
+        #[unsafe(method(showFindBar:))]
+        fn show_find_bar(&self, _sender: Option<&AnyObject>) {
+            find::show(self.ivars().id);
+        }
+
+        #[unsafe(method(hideFindBar:))]
+        fn hide_find_bar(&self, _sender: Option<&AnyObject>) {
+            find::hide(self.ivars().id);
+        }
+
+        #[unsafe(method(findNextMatch:))]
+        fn find_next(&self, _sender: Option<&AnyObject>) {
+            find::step(self.ivars().id, true);
+        }
+
+        #[unsafe(method(findPreviousMatch:))]
+        fn find_previous(&self, _sender: Option<&AnyObject>) {
+            find::step(self.ivars().id, false);
+        }
+
+        #[unsafe(method(findFieldAction:))]
+        fn find_field_action(&self, _sender: Option<&AnyObject>) {
+            find::field_action(self.ivars().id);
+        }
+
+        /// The find bar's arrows.
+        #[unsafe(method(findStep:))]
+        fn find_step(&self, sender: Option<&AnyObject>) {
+            let forward = sender.and_then(|s| s.downcast_ref::<NSSegmentedControl>()).is_none_or(|s| s.selectedSegment() == 1);
+            find::step(self.ivars().id, forward);
+        }
+
+        /// Marks the sidebar's current view in the View menu, and greys out Table of Contents for a
+        /// document without one.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            validate(self.ivars().id, item)
+        }
+
+        #[unsafe(method(nextPage:))]
+        fn next_page(&self, _sender: Option<&AnyObject>) {
+            go(self.ivars().id, Step::Next);
+        }
+
+        #[unsafe(method(previousPage:))]
+        fn previous_page(&self, _sender: Option<&AnyObject>) {
+            go(self.ivars().id, Step::Previous);
+        }
+
+        #[unsafe(method(firstPage:))]
+        fn first_page(&self, _sender: Option<&AnyObject>) {
+            go(self.ivars().id, Step::First);
+        }
+
+        #[unsafe(method(lastPage:))]
+        fn last_page(&self, _sender: Option<&AnyObject>) {
+            go(self.ivars().id, Step::Last);
+        }
+
+        #[unsafe(method(zoomIn:))]
+        fn zoom_in(&self, _sender: Option<&AnyObject>) {
+            step_zoom(self.ivars().id, true);
+        }
+
+        #[unsafe(method(zoomOut:))]
+        fn zoom_out(&self, _sender: Option<&AnyObject>) {
+            step_zoom(self.ivars().id, false);
+        }
+
+        #[unsafe(method(zoomToActualSize:))]
+        fn zoom_actual(&self, _sender: Option<&AnyObject>) {
+            set_zoom(self.ivars().id, Zoom::Set(1.0), None);
+        }
+
+        #[unsafe(method(zoomToFit:))]
+        fn zoom_fit(&self, _sender: Option<&AnyObject>) {
+            set_zoom(self.ivars().id, Zoom::FitWidth, None);
+        }
     }
 );
+
+fn validate(id: usize, item: &NSMenuItem) -> bool {
+    let action = item.action();
+    let mode = if action == Some(sel!(showThumbnails:)) {
+        Mode::Thumbnails
+    } else if action == Some(sel!(showContents:)) {
+        Mode::Contents
+    } else {
+        return true;
+    };
+    let current = with(id, |d| !d.sidebar.item.isCollapsed() && d.sidebar.mode == mode).unwrap_or(false);
+    item.setState(if current { NSControlStateValueOn } else { NSControlStateValueOff });
+    mode == Mode::Thumbnails || sidebar::has_contents(id)
+}
 
 impl WindowDelegate {
     fn new(mtm: MainThreadMarker, id: usize) -> Retained<Self> {
@@ -472,16 +676,23 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
     let delegate = WindowDelegate::new(mtm, id);
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    // The column of pages scrolls inside the window; scroll bars show only while scrolling.
+
+    // The page area: the column of pages scrolls; scroll bars show only while scrolling. The find bar
+    // sits above it when shown.
+    let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    let main = NSView::initWithFrame(NSView::alloc(mtm), frame);
     let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
     scroll.setHasVerticalScroller(true);
     scroll.setHasHorizontalScroller(true);
     scroll.setAutohidesScrollers(true);
     scroll.setBackgroundColor(&NSColor::underPageBackgroundColor());
-    scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    scroll.setAutoresizingMask(fill);
     let view = PageView::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: scroll.contentSize() });
     scroll.setDocumentView(Some(&view));
-    window.setContentView(Some(&scroll));
+    main.addSubview(&scroll);
+    let find = find::build(mtm, &delegate, width);
+    find.bar.setFrameOrigin(CGPoint { x: 0.0, y: height - find::HEIGHT });
+    main.addSubview(&find.bar);
     let clip = scroll.contentView();
     clip.setPostsFrameChangedNotifications(true);
     // SAFETY: the delegate implements clipViewChanged:, and is removed as an observer when its window
@@ -494,6 +705,16 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
             Some(&clip),
         );
     }
+
+    // The sidebar on the left, the pages on the right.
+    let sidebar = sidebar::build(mtm, id, &delegate, height);
+    let main_controller = NSViewController::new(mtm);
+    main_controller.setView(&main);
+    let split = NSSplitViewController::new(mtm);
+    split.addSplitViewItem(&sidebar.item);
+    split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&main_controller));
+    window.setContentViewController(Some(&split));
+    window.setContentSize(frame.size);
     window.makeFirstResponder(Some(&view));
     window.center();
 
@@ -501,17 +722,26 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     let worker = Worker::spawn(move || dispatch2::DispatchQueue::main().exec_async(move || pump(id)));
     worker.send(Request::Open(path.clone()));
     let doc = Document {
+        id,
         path,
         worker,
         window: window.clone(),
+        _split: split,
+        _main: main_controller,
+        main,
         scroll,
         view,
         info: None,
         zoom: Zoom::FitWidth,
         layout: Layout::default(),
         images: HashMap::new(),
-        wanted: Vec::new(),
+        pages_wanted: Vec::new(),
+        thumbs_wanted: Vec::new(),
+        sent: Vec::new(),
         shown: None,
+        sidebar,
+        find,
+        search: Search::default(),
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
@@ -525,9 +755,20 @@ fn file_name(path: &Path) -> String {
 fn closed(id: usize) {
     let doc = DOCUMENTS.with(|d| d.borrow_mut().remove(&id));
     let delegate = DELEGATES.with(|d| d.borrow_mut().remove(&id));
+    sidebar::forget(id);
     if let (Some(doc), Some(delegate)) = (doc, delegate) {
-        let window = doc.borrow().window.clone();
+        let (window, contents) = {
+            let d = doc.borrow();
+            sidebar::remember(&d);
+            (d.window.clone(), d.sidebar.contents.clone())
+        };
         window.setDelegate(None);
+        // SAFETY: takes the delegate off the views that keep it (weakly) before it goes.
+        unsafe {
+            contents.setDataSource(None);
+            contents.setDelegate(None);
+        }
+        find::detach(&doc.borrow().find);
         // SAFETY: removes this delegate from every notification it was added for.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(&delegate) };
         CLOSED.with(|c| c.borrow_mut().push((window, delegate)));
@@ -576,12 +817,15 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
             if d.info.as_ref().is_some_and(|old| old.generation != info.generation) {
                 d.images.clear();
+                d.sidebar.images.clear();
+                find::forget(d);
             }
             d.info = Some(info);
             relayout(d, None);
+            sidebar::relayout(d);
         }
         Event::Page { key, page } => {
-            if d.wanted.contains(&key) {
+            if d.pages_wanted.contains(&key) {
                 if let Some(image) = cg_image(&page) {
                     d.images.insert(key.page, (key, image));
                 }
@@ -592,7 +836,22 @@ fn handle(d: &mut Document, event: Event) -> After {
                 }
             }
         }
-        Event::RenderFailed { message, .. } => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
+        Event::Rendered { key, image } => {
+            if d.thumbs_wanted.contains(&key) {
+                if let Some(image) = cg_image_xrgb(&image) {
+                    d.sidebar.images.insert(key.page, (key, image));
+                }
+                // Done: not to be asked for again, also when the sidebar closes before it draws again.
+                d.thumbs_wanted.retain(|k| *k != key);
+                if let Some(r) = d.sidebar.layout.pages.get(key.page) {
+                    let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
+                    d.sidebar.thumbs.setNeedsDisplayInRect(rect);
+                }
+            }
+        }
+        Event::SearchResults { query, hits } => find::results(d, query, hits),
+        Event::Outline(items) => sidebar::set_contents(d, d.id, items),
+        Event::RenderFailed { key, message } if !key.thumb => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
         Event::PasswordNeeded { path, wrong } => return After::Password { path, wrong },
         // Before the document is open, an error means it could not be opened.
         Event::Error(text) if d.info.is_none() => return After::Failed(text),

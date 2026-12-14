@@ -2,13 +2,16 @@
 //! with the usual Mac shortcuts, and one window per document. The document engine (`rogeha_core`) is the
 //! same as on Windows; only the window around it is the Mac's own.
 //!
-//! This is the first step of the Mac app (see `docs/ARCHITECTURE.md`, "The macOS app"): open a PDF or
-//! EPUB from the File menu or the command line and page through it. Scrolling, the sidebar, editing and
-//! printing come in the next steps. Until then `--egui` starts the reader's shared egui window instead,
-//! which has every feature but is not a Mac app.
+//! The Mac app is built in steps (see `docs/ARCHITECTURE.md`, "The macOS app"). So far: open documents
+//! from Finder, the File menu or the command line, scroll and zoom through them, the sidebar with
+//! thumbnails and the table of contents, and Find. Editing and printing come in the next
+//! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
+//! but is not a Mac app.
 
 mod document;
+mod find;
 mod layout;
+mod sidebar;
 
 use std::path::PathBuf;
 
@@ -143,6 +146,8 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
     let bar = NSMenu::new(mtm);
     let cmd = NSEventModifierFlags::Command;
     let opt_cmd = NSEventModifierFlags::Command | NSEventModifierFlags::Option;
+    let ctrl_cmd = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+    let shift_cmd = NSEventModifierFlags::Command | NSEventModifierFlags::Shift;
     let name = app_name();
     let about = format!("About {name}");
     let hide = format!("Hide {name}");
@@ -164,14 +169,24 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
             ("-", None, "", cmd),
             ("Close", Some(sel!(performClose:)), "w", cmd),
         ]),
-        // For text boxes (the password question); the page view has no text selection yet.
+        // Cut to Select All are for text boxes (the find field, the password question); the page view
+        // has no text selection yet.
         ("Edit", vec![
             ("Cut", Some(sel!(cut:)), "x", cmd),
             ("Copy", Some(sel!(copy:)), "c", cmd),
             ("Paste", Some(sel!(paste:)), "v", cmd),
             ("Select All", Some(sel!(selectAll:)), "a", cmd),
+            ("-", None, "", cmd),
+            ("Find…", Some(sel!(showFindBar:)), "f", cmd),
+            ("Find Next", Some(sel!(findNextMatch:)), "g", cmd),
+            ("Find Previous", Some(sel!(findPreviousMatch:)), "g", shift_cmd),
         ]),
+        // Show Sidebar is the split view controller's own: it also names itself Hide Sidebar.
         ("View", vec![
+            ("Show Sidebar", Some(sel!(toggleSidebar:)), "s", ctrl_cmd),
+            ("Thumbnails", Some(sel!(showThumbnails:)), "2", opt_cmd),
+            ("Table of Contents", Some(sel!(showContents:)), "3", opt_cmd),
+            ("-", None, "", cmd),
             ("Actual Size", Some(sel!(zoomToActualSize:)), "0", cmd),
             ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
             ("Zoom In", Some(sel!(zoomIn:)), "=", cmd),
