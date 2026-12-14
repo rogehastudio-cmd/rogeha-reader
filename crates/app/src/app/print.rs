@@ -26,6 +26,7 @@ pub(super) enum Fit {
 
 /// What the Print window asks for, besides the printer's own settings.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct Options {
     /// The pages to print, 0-based, in the order they go to the printer.
     pub pages: Vec<usize>,
@@ -663,6 +664,77 @@ pub(super) mod win {
                 n => format!("Sent {n} pages to the printer"),
             })
         }
+    }
+}
+
+/// The printer side of printing on this system. The Print window talks only to `sys`.
+#[cfg(windows)]
+pub(super) use win as sys;
+
+/// Systems the reader cannot print on yet (macOS and Linux): no printers are found, and the
+/// Print window says so. Same functions as `win`, so the window works unchanged.
+#[cfg(not(windows))]
+pub(super) mod sys {
+    use std::path::Path;
+
+    use rogeha_core::Engine;
+
+    #[derive(Clone)]
+    pub struct Settings;
+
+    #[derive(Debug, Clone, Copy, Default)]
+    #[allow(dead_code)] // `copies` is read on Windows only
+    pub struct Abilities {
+        pub two_sided: bool,
+        pub colour: bool,
+        pub copies: usize,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Paper {
+        pub width: i32,
+        pub height: i32,
+        pub area: (i32, i32, i32, i32),
+        pub dpi: i32,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Sides {
+        One,
+        LongEdge,
+        ShortEdge,
+    }
+
+    pub fn printers() -> (Vec<String>, Option<String>) {
+        (Vec::new(), None)
+    }
+
+    pub fn settings(_name: &str) -> Option<Settings> {
+        None
+    }
+
+    pub fn driver_window(_name: &str, _current: &Settings) -> Option<Settings> {
+        None
+    }
+
+    pub fn abilities(_name: &str, _settings: &Settings) -> Abilities {
+        Abilities::default()
+    }
+
+    pub fn paper(_name: &str, _settings: &Settings) -> Option<Paper> {
+        None
+    }
+
+    pub fn status(_name: &str) -> Option<String> {
+        Some("Printing is not available on this system yet".into())
+    }
+
+    pub fn open(_name: &str, _settings: &Settings, _copies: usize, _collate: bool, _sides: Sides, _colour: bool) -> Option<(usize, bool)> {
+        None
+    }
+
+    pub fn run(_engine: &Engine, _job: usize, _options: &super::Options, _name: &str, _output: Option<&Path>) -> Result<String, String> {
+        Err("Printing is not available on this system yet".into())
     }
 }
 

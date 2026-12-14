@@ -23,6 +23,10 @@ serde_json = "1"
 # The print dialog and drawing pages on a printer.
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 
+[target.'cfg(unix)'.dependencies]
+# Asking whether a process is still running (recovering unsaved changes).
+libc = "0.2"
+
 [build-dependencies]
 # Puts the icon and version details into the Windows program file.
 winresource = "0.1"

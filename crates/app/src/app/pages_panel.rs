@@ -159,7 +159,7 @@ impl ReaderApp {
             }
         });
         ui.label(
-            egui::RichText::new("Click a page to go to it. Ctrl or Shift selects several. Drag to reorder.")
+            egui::RichText::new(crate::app::keys("Click a page to go to it. Ctrl or Shift selects several. Drag to reorder."))
                 .small()
                 .color(t.ink_muted),
         );

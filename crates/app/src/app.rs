@@ -926,7 +926,7 @@ impl ReaderApp {
         };
 
         ui.horizontal_wrapped(|ui| {
-            if icons::icon_button(ui, Icon::Open, false, true).on_hover_text("Open a file (Ctrl+O)").clicked() {
+            if icons::icon_button(ui, Icon::Open, false, true).on_hover_text(crate::app::keys("Open a file (Ctrl+O)")).clicked() {
                 self.open_dialog();
             }
             let recent = icons::menu_button(ui, "", !self.session.recent.is_empty())
@@ -943,34 +943,34 @@ impl ReaderApp {
                 self.request_open(path);
             }
             if icons::icon_button(ui, Icon::Save, false, self.is_dirty())
-                .on_hover_text("Save changes into the file (Ctrl+S)")
+                .on_hover_text(crate::app::keys("Save changes into the file (Ctrl+S)"))
                 .on_disabled_hover_text("Save (nothing to save yet)")
                 .clicked()
             {
                 self.save();
             }
             if icons::icon_button(ui, Icon::SaveAs, false, can_edit)
-                .on_hover_text("Save as: save a copy under a new name (Ctrl+Shift+S)")
+                .on_hover_text(crate::app::keys("Save as: save a copy under a new name (Ctrl+Shift+S)"))
                 .on_disabled_hover_text("Save as")
                 .clicked()
             {
                 self.save_as();
             }
-            if icons::icon_button(ui, Icon::Print, false, has_doc).on_hover_text("Print (Ctrl+P)").clicked() {
+            if icons::icon_button(ui, Icon::Print, false, has_doc).on_hover_text(crate::app::keys("Print (Ctrl+P)")).clicked() {
                 self.open_print_window();
             }
 
             ui.separator();
 
-            if icons::icon_button(ui, Icon::ZoomOut, false, has_doc).on_hover_text("Zoom out (Ctrl -)").clicked() {
+            if icons::icon_button(ui, Icon::ZoomOut, false, has_doc).on_hover_text(crate::app::keys("Zoom out (Ctrl -)")).clicked() {
                 self.zoom_step(false);
             }
             ui.label(format!("{:.0}%", self.zoom * 100.0)).on_hover_text("Zoom");
-            if icons::icon_button(ui, Icon::ZoomIn, false, has_doc).on_hover_text("Zoom in (Ctrl +)").clicked() {
+            if icons::icon_button(ui, Icon::ZoomIn, false, has_doc).on_hover_text(crate::app::keys("Zoom in (Ctrl +)")).clicked() {
                 self.zoom_step(true);
             }
             if icons::icon_button(ui, Icon::FitWidth, self.fit == Fit::Width, has_doc)
-                .on_hover_text("Fit width (Ctrl+0)")
+                .on_hover_text(crate::app::keys("Fit width (Ctrl+0)"))
                 .clicked()
             {
                 self.fit = Fit::Width;
@@ -1021,14 +1021,14 @@ impl ReaderApp {
 
             let (can_undo, can_redo) = self.doc.as_ref().map_or((false, false), |d| (d.can_undo, d.can_redo));
             if icons::icon_button(ui, Icon::Undo, false, can_undo)
-                .on_hover_text("Undo the last change (Ctrl+Z)")
+                .on_hover_text(crate::app::keys("Undo the last change (Ctrl+Z)"))
                 .on_disabled_hover_text("Undo (nothing to undo)")
                 .clicked()
             {
                 self.worker.send(Request::Undo);
             }
             if icons::icon_button(ui, Icon::Redo, false, can_redo)
-                .on_hover_text("Redo (Ctrl+Y)")
+                .on_hover_text(crate::app::keys("Redo (Ctrl+Y)"))
                 .on_disabled_hover_text("Redo (nothing to redo)")
                 .clicked()
             {
@@ -1174,7 +1174,7 @@ impl ReaderApp {
 
             ui.separator();
 
-            if icons::icon_button(ui, Icon::Find, self.search.open, has_doc).on_hover_text("Find in the document (Ctrl+F)").clicked() {
+            if icons::icon_button(ui, Icon::Find, self.search.open, has_doc).on_hover_text(crate::app::keys("Find in the document (Ctrl+F)")).clicked() {
                 self.search.open = !self.search.open;
                 self.search.focus = self.search.open;
             }
@@ -1970,6 +1970,17 @@ fn app_data_dir() -> PathBuf {
         .unwrap_or_else(|| base.unwrap_or_else(std::env::temp_dir).join("Rogeha Reader"))
 }
 
+/// A shortcut as written on this system: "Ctrl+O" on Windows, "Cmd+O" on a Mac, where the
+/// shortcuts use the Command key (they are matched with `Modifiers::COMMAND`). Redo is
+/// Shift+Cmd+Z there, as in other Mac programs (Ctrl+Y still works on Windows).
+pub(crate) fn keys(text: &str) -> String {
+    if cfg!(target_os = "macos") {
+        text.replace("Ctrl+Y", "Shift+Cmd+Z").replace("Ctrl+Shift+", "Shift+Cmd+").replace("Ctrl", "Cmd")
+    } else {
+        text.to_owned()
+    }
+}
+
 /// Write a file so that it is either the old one or the new one, never half written: the
 /// bytes go to a file of their own next to it, which then takes its place.
 fn write_file_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1984,7 +1995,18 @@ fn write_file_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewMode, layout_rows};
+    use super::{ViewMode, keys, layout_rows};
+
+    #[test]
+    fn shortcuts_are_written_the_way_the_system_names_them() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(keys("Save as (Ctrl+Shift+S)"), "Save as (Shift+Cmd+S)");
+            assert_eq!(keys("Redo (Ctrl+Y)"), "Redo (Shift+Cmd+Z)");
+            assert_eq!(keys("Zoom out (Ctrl -)"), "Zoom out (Cmd -)");
+        } else {
+            assert_eq!(keys("Save as (Ctrl+Shift+S)"), "Save as (Ctrl+Shift+S)");
+        }
+    }
 
     #[test]
     fn spreads_pair_pages_the_way_a_magazine_does() {
