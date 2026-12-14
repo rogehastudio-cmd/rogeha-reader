@@ -36,6 +36,7 @@ use rogeha_core::{DocInfo, Event, PageImage, PageRgb, RenderKey, Request, Worker
 
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
+use super::places::{self, Place};
 use super::sidebar::{self, Mode, Sidebar};
 use super::{message, ns};
 
@@ -76,6 +77,8 @@ pub(super) struct Document {
     pub(super) sidebar: Sidebar,
     pub(super) find: FindBar,
     pub(super) search: Search,
+    /// Where the reader was in this file last time, to go back to once it has opened.
+    restore: Option<Place>,
 }
 
 thread_local! {
@@ -95,6 +98,23 @@ pub(super) fn with<R>(id: usize, f: impl FnOnce(&mut Document) -> R) -> Option<R
     let rc = get(id)?;
     let mut d = rc.try_borrow_mut().ok()?;
     Some(f(&mut d))
+}
+
+/// Where the reader is in a document that has opened.
+fn place(d: &Document) -> Option<Place> {
+    d.info.as_ref()?;
+    let zoom = match d.zoom {
+        Zoom::FitWidth => None,
+        Zoom::Set(z) => Some(z),
+    };
+    Some(Place { path: d.path.clone(), page: top_page(d), zoom })
+}
+
+/// Every open document's place, in the order the windows were opened (for quitting).
+pub(super) fn all_places() -> Vec<Place> {
+    let mut docs: Vec<(usize, Rc<RefCell<Document>>)> = DOCUMENTS.with(|d| d.borrow().iter().map(|(id, d)| (*id, d.clone())).collect());
+    docs.sort_by_key(|(id, _)| *id);
+    docs.iter().filter_map(|(_, d)| d.try_borrow().ok().and_then(|d| place(&d))).collect()
 }
 
 pub(super) fn any_open() -> bool {
@@ -676,6 +696,9 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
     let delegate = WindowDelegate::new(mtm, id);
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // Windows of documents become tabs of one window when the person prefers tabs (System Settings >
+    // Desktop & Dock), or with Window > Merge All Windows.
+    window.setTabbingIdentifier(&ns("RogehaReaderDocument"));
 
     // The page area: the column of pages scrolls; scroll bars show only while scrolling. The find bar
     // sits above it when shown.
@@ -721,6 +744,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     // The document thread wakes the main thread for each event it sends.
     let worker = Worker::spawn(move || dispatch2::DispatchQueue::main().exec_async(move || pump(id)));
     worker.send(Request::Open(path.clone()));
+    let restore = places::place_of(&path);
     let doc = Document {
         id,
         path,
@@ -742,6 +766,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         sidebar,
         find,
         search: Search::default(),
+        restore,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
@@ -760,6 +785,9 @@ fn closed(id: usize) {
         let (window, contents) = {
             let d = doc.borrow();
             sidebar::remember(&d);
+            if let Some(place) = place(&d) {
+                places::remember(place);
+            }
             (d.window.clone(), d.sidebar.contents.clone())
         };
         window.setDelegate(None);
@@ -820,9 +848,22 @@ fn handle(d: &mut Document, event: Event) -> After {
                 d.sidebar.images.clear();
                 find::forget(d);
             }
+            let first = d.info.is_none();
             d.info = Some(info);
+            if let Some(zoom) = d.restore.as_ref().and_then(|p| p.zoom).filter(|_| first) {
+                d.zoom = Zoom::Set(zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+            }
             relayout(d, None);
             sidebar::relayout(d);
+            if first {
+                // Back to the page it was left at, and to the top of Open Recent.
+                if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
+                    d.view.scrollPoint(CGPoint { x: 0.0, y: (r.y - layout::GAP / 2.0).max(0.0) });
+                }
+                if let Some(place) = place(d) {
+                    places::remember(place);
+                }
+            }
         }
         Event::Page { key, page } => {
             if d.pages_wanted.contains(&key) {

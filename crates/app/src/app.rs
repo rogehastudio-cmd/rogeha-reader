@@ -1954,7 +1954,7 @@ fn memory_usage() -> (usize, usize) {
 }
 
 /// Folder for things the app remembers on this computer (OCR language data, signatures).
-fn app_data_dir() -> PathBuf {
+pub(crate) fn app_data_dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -1983,7 +1983,7 @@ pub(crate) fn keys(text: &str) -> String {
 
 /// Write a file so that it is either the old one or the new one, never half written: the
 /// bytes go to a file of their own next to it, which then takes its place.
-fn write_file_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_file_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
