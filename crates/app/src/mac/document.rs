@@ -1,6 +1,7 @@
-//! A document window: the page on a grey background, one page at a time, fitted to the window. The
-//! document thread (`rogeha_core::Worker`) opens and draws the pages, as on Windows; its events reach the
-//! main thread through the main dispatch queue.
+//! A document window: every page in one scrolling column, as in Preview, fitted to the window's width or
+//! zoomed. The document thread (`rogeha_core::Worker`) opens and draws the pages, as on Windows; its events
+//! reach the main thread through the main dispatch queue. Only the pages on screen are asked for, at the
+//! screen's own scale; a page whose new picture is not ready yet shows its last one, stretched.
 //!
 //! AppKit may draw a window while a dialog of it is open (the password question runs its own event loop),
 //! so a document is never borrowed across a dialog, and drawing uses `try_borrow_mut`, as in Rogeha
@@ -16,8 +17,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent,
-    NSGraphicsContext, NSRectFill, NSResponder, NSScreen, NSSecureTextField, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSEventModifierFlags, NSGraphicsContext, NSRectFill, NSResponder, NSScreen, NSScrollView, NSSecureTextField,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -27,22 +28,34 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSURL};
 use rogeha_core::{DocInfo, Event, PageRgb, RenderKey, Request, Worker};
 
+use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
 use super::{message, ns};
 
-/// Space around the page, in points.
-const PAD: f64 = 16.0;
+/// How the zoom is chosen: from the window's width, or set by the person.
+#[derive(Clone, Copy, PartialEq)]
+enum Zoom {
+    FitWidth,
+    Set(f64),
+}
+
+/// Pages this far (in pages) outside the window keep their pictures.
+const KEEP_AROUND: usize = 2;
 
 struct Document {
     path: PathBuf,
     worker: Worker,
     window: Retained<NSWindow>,
+    scroll: Retained<NSScrollView>,
     view: Retained<PageView>,
     info: Option<DocInfo>,
-    page: usize,
-    /// The page on screen and the render it was drawn from.
-    image: Option<(RenderKey, CFRetained<CGImage>)>,
-    /// The render last asked for, so it is asked for once.
-    wanted: Option<RenderKey>,
+    zoom: Zoom,
+    layout: Layout,
+    /// Each page's picture and the render it came from.
+    images: HashMap<usize, (RenderKey, CFRetained<CGImage>)>,
+    /// The renders last asked for, so they are asked for once.
+    wanted: Vec<RenderKey>,
+    /// The page shown in the subtitle.
+    shown: Option<usize>,
 }
 
 thread_local! {
@@ -68,7 +81,7 @@ pub(super) fn any_open() -> bool {
     DOCUMENTS.with(|d| !d.borrow().is_empty())
 }
 
-// ----- The page view -----
+// ----- The page view (the scroll view's document view) -----
 
 struct ViewIvars {
     id: usize,
@@ -83,7 +96,7 @@ define_class!(
     struct PageView;
 
     impl PageView {
-        /// Top left origin, as the page's pixels.
+        /// Top left origin: the first page at the top.
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
@@ -95,16 +108,8 @@ define_class!(
         }
 
         #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: CGRect) {
-            draw(self);
-        }
-
-        /// A new size needs the page drawn again at the new scale.
-        #[unsafe(method(setFrameSize:))]
-        fn set_frame_size(&self, size: CGSize) {
-            // SAFETY: NSView implements setFrameSize:.
-            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
-            self.setNeedsDisplay(true);
+        fn draw_rect(&self, dirty: CGRect) {
+            draw(self, dirty);
         }
 
         /// The window moved to a screen with another scale.
@@ -115,19 +120,19 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            // Key codes of the Mac keyboard: arrows, Page Up/Down, Home, End, Space.
-            let step = match event.keyCode() {
-                124 | 125 | 121 | 49 => Some(Step::Next),
-                123 | 126 | 116 => Some(Step::Previous),
-                115 => Some(Step::First),
-                119 => Some(Step::Last),
-                _ => None,
-            };
-            match step {
-                Some(step) => go(self.ivars().id, step),
+            if !key(self, event) {
                 // SAFETY: NSResponder implements keyDown: (it passes the key on, or beeps).
-                None => unsafe { msg_send![super(self), keyDown: event] },
+                let _: () = unsafe { msg_send![super(self), keyDown: event] };
             }
+        }
+
+        /// Trackpad pinch: zoom around the pointer.
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            let id = self.ivars().id;
+            let Some(zoom) = with(id, |d| d.layout.zoom) else { return };
+            set_zoom(id, Zoom::Set(zoom * (1.0 + event.magnification())), Some(at));
         }
 
         #[unsafe(method(nextPage:))]
@@ -149,6 +154,26 @@ define_class!(
         fn last_page(&self, _sender: Option<&AnyObject>) {
             go(self.ivars().id, Step::Last);
         }
+
+        #[unsafe(method(zoomIn:))]
+        fn zoom_in(&self, _sender: Option<&AnyObject>) {
+            step_zoom(self.ivars().id, true);
+        }
+
+        #[unsafe(method(zoomOut:))]
+        fn zoom_out(&self, _sender: Option<&AnyObject>) {
+            step_zoom(self.ivars().id, false);
+        }
+
+        #[unsafe(method(zoomToActualSize:))]
+        fn zoom_actual(&self, _sender: Option<&AnyObject>) {
+            set_zoom(self.ivars().id, Zoom::Set(1.0), None);
+        }
+
+        #[unsafe(method(zoomToFit:))]
+        fn zoom_fit(&self, _sender: Option<&AnyObject>) {
+            set_zoom(self.ivars().id, Zoom::FitWidth, None);
+        }
     }
 );
 
@@ -164,6 +189,38 @@ impl PageView {
     }
 }
 
+/// Arrows and Page Up/Down scroll, Space scrolls a screen (with Shift, back), Home and End go to the
+/// ends, left and right turn a page. Keys with ⌘ belong to the menus. Returns whether the key was used.
+fn key(view: &PageView, event: &NSEvent) -> bool {
+    let flags = event.modifierFlags();
+    if flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option) {
+        return false;
+    }
+    let id = view.ivars().id;
+    let screen = (view.visibleRect().size.height - 40.0).max(40.0);
+    let back = flags.contains(NSEventModifierFlags::Shift);
+    match event.keyCode() {
+        125 => scroll_by(view, 40.0),
+        126 => scroll_by(view, -40.0),
+        121 => scroll_by(view, screen),
+        116 => scroll_by(view, -screen),
+        49 => scroll_by(view, if back { -screen } else { screen }),
+        115 => go(id, Step::First),
+        119 => go(id, Step::Last),
+        124 => go(id, Step::Next),
+        123 => go(id, Step::Previous),
+        _ => return false,
+    }
+    true
+}
+
+fn scroll_by(view: &PageView, dy: f64) {
+    let visible = view.visibleRect();
+    let most = (view.bounds().size.height - visible.size.height).max(0.0);
+    let y = (visible.origin.y + dy).clamp(0.0, most);
+    view.scrollPoint(CGPoint { x: visible.origin.x, y });
+}
+
 #[derive(Clone, Copy)]
 enum Step {
     Next,
@@ -172,7 +229,7 @@ enum Step {
     Last,
 }
 
-/// The page to show after `step` from `page`, in a document of `count` pages.
+/// The page to go to after `step` from `page`, in a document of `count` pages.
 fn step_page(page: usize, count: usize, step: Step) -> usize {
     let last = count.saturating_sub(1);
     match step {
@@ -183,63 +240,113 @@ fn step_page(page: usize, count: usize, step: Step) -> usize {
     }
 }
 
+/// The page at the top of the window (a little below its edge, so a page that only shows its last
+/// line does not count).
+fn top_page(d: &Document) -> usize {
+    let visible = d.view.visibleRect();
+    d.layout.page_at(visible.origin.y + 24.0)
+}
+
 fn go(id: usize, step: Step) {
+    let target = with(id, |d| {
+        let page = step_page(top_page(d), d.layout.pages.len(), step);
+        let top = d.layout.pages.get(page)?.y - layout::GAP / 2.0;
+        Some((d.view.clone(), top))
+    })
+    .flatten();
+    if let Some((view, top)) = target {
+        let x = view.visibleRect().origin.x;
+        view.scrollPoint(CGPoint { x, y: top.max(0.0) });
+    }
+}
+
+fn step_zoom(id: usize, up: bool) {
+    if let Some(zoom) = with(id, |d| d.layout.zoom) {
+        set_zoom(id, Zoom::Set(layout::step(zoom, up)), None);
+    }
+}
+
+/// Changes the zoom, keeping the spot under `at` (in the page view's points) where it is in the window,
+/// or else the top left of the window.
+fn set_zoom(id: usize, zoom: Zoom, at: Option<CGPoint>) {
+    let zoom = match zoom {
+        Zoom::Set(z) => Zoom::Set(z.clamp(MIN_ZOOM, MAX_ZOOM)),
+        fit => fit,
+    };
     with(id, |d| {
-        let Some(count) = d.info.as_ref().map(|i| i.page_sizes.len()) else { return };
-        let page = step_page(d.page, count, step);
-        if page != d.page {
-            d.page = page;
-            show_page_number(d);
-            d.view.setNeedsDisplay(true);
-        }
+        d.zoom = zoom;
+        relayout(d, at);
     });
 }
 
-/// Where a page of `page_pt` points goes in a view of `view_pt` points: its box, fitted inside the
-/// padding and centred, and the points-to-points factor.
-fn fit(page_pt: (f32, f32), view_pt: (f64, f64)) -> (CGRect, f64) {
-    let (pw, ph) = (page_pt.0.max(1.0) as f64, page_pt.1.max(1.0) as f64);
-    let (vw, vh) = ((view_pt.0 - 2.0 * PAD).max(1.0), (view_pt.1 - 2.0 * PAD).max(1.0));
-    let k = (vw / pw).min(vh / ph);
-    let (w, h) = (pw * k, ph * k);
-    let origin = CGPoint { x: ((view_pt.0 - w) / 2.0).round(), y: ((view_pt.1 - h) / 2.0).round() };
-    (CGRect { origin, size: CGSize { width: w, height: h } }, k)
+/// Lays the pages out again (after a zoom, a new window size or a changed document), keeping the spot
+/// at `at`, or the window's top left, in the same place in the window.
+fn relayout(d: &mut Document, at: Option<CGPoint>) {
+    let Some(info) = d.info.as_ref() else { return };
+    let view_width = d.scroll.contentSize().width;
+    let zoom = match d.zoom {
+        Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
+        Zoom::Set(z) => z,
+    };
+    let visible = d.view.visibleRect();
+    let at = at.unwrap_or(CGPoint { x: visible.origin.x, y: visible.origin.y });
+    let offset = (at.x - visible.origin.x, at.y - visible.origin.y);
+    let anchor = if d.layout.pages.is_empty() { None } else { d.layout.anchor(at.x, at.y) };
+    d.layout = layout::layout(&info.page_sizes, zoom, view_width);
+    d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
+    if let Some((x, y)) = anchor.and_then(|a| d.layout.point(a)) {
+        d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
+    }
+    d.view.setNeedsDisplay(true);
+    show_page_number(d);
 }
 
-fn draw(view: &PageView) {
-    let bounds = view.bounds();
-    // The grey around the page, as in Preview.
+fn draw(view: &PageView, dirty: CGRect) {
+    // The grey around the pages, as in Preview.
     NSColor::underPageBackgroundColor().set();
-    NSRectFill(bounds);
+    NSRectFill(dirty);
     let scale = view.scale();
-    let shown = with(view.ivars().id, |d| {
-        let size = d.info.as_ref()?.page_sizes.get(d.page).copied()?;
-        let (rect, k) = fit(size, (bounds.size.width, bounds.size.height));
+    let visible = view.visibleRect();
+    let pages = with(view.ivars().id, |d| {
         let generation = d.info.as_ref()?.generation;
-        // Pixels on this screen per page point (1000 = one pixel per point).
-        let key = RenderKey { page: d.page, scale_milli: (k * scale * 1000.0).round().max(1.0) as u32, generation, thumb: false };
-        if d.image.as_ref().map(|(k, _)| *k) != Some(key) && d.wanted != Some(key) {
-            d.wanted = Some(key);
-            d.worker.send(Request::Want(vec![key]));
+        let key = |page: usize| RenderKey {
+            page,
+            // Pixels on this screen per page point (1000 = one pixel per point).
+            scale_milli: (d.layout.zoom * scale * 1000.0).round().max(1.0) as u32,
+            generation,
+            thumb: false,
+        };
+        // Ask for the pages on screen that are not drawn at this scale yet, nearest the top first.
+        let on_screen = d.layout.pages_in(visible.origin.y, visible.origin.y + visible.size.height);
+        let wanted: Vec<RenderKey> =
+            on_screen.clone().map(key).filter(|k| d.images.get(&k.page).map(|(have, _)| have) != Some(k)).collect();
+        if wanted != d.wanted {
+            d.worker.send(Request::Want(wanted.clone()));
+            d.wanted = wanted;
         }
-        // The last picture of this page, even at another scale, until the new one is ready.
-        let image = d.image.as_ref().filter(|(k, _)| k.page == d.page).map(|(_, image)| image.clone());
-        Some((rect, image))
+        // Forget pictures of pages far from the window.
+        let keep = on_screen.start.saturating_sub(KEEP_AROUND)..on_screen.end + KEEP_AROUND;
+        d.images.retain(|page, _| keep.contains(page));
+        show_page_number(d);
+        let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
+        Some(in_dirty.map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()))).collect::<Vec<_>>())
     })
     .flatten();
-    let Some((rect, image)) = shown else { return };
-    NSColor::whiteColor().set();
-    NSRectFill(rect);
-    let Some(image) = image else { return };
+    let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    // The view is flipped: flip back around the page so the picture is drawn upright.
-    CGContext::save_g_state(Some(&ctx));
-    CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::High);
-    CGContext::translate_ctm(Some(&ctx), rect.origin.x, rect.origin.y + rect.size.height);
-    CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
-    let at = CGRect { origin: CGPoint::ZERO, size: rect.size };
-    CGContext::draw_image(Some(&ctx), at, Some(&image));
-    CGContext::restore_g_state(Some(&ctx));
+    for (r, image) in pages {
+        let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
+        NSColor::whiteColor().set();
+        NSRectFill(rect);
+        let Some(image) = image else { continue };
+        // The view is flipped: flip back around the page so the picture is drawn upright.
+        CGContext::save_g_state(Some(&ctx));
+        CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::High);
+        CGContext::translate_ctm(Some(&ctx), rect.origin.x, rect.origin.y + rect.size.height);
+        CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
+        CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
+        CGContext::restore_g_state(Some(&ctx));
+    }
 }
 
 /// A rendered page as a Core Graphics image (RGB, the fourth byte unused).
@@ -267,9 +374,15 @@ fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
     }
 }
 
-fn show_page_number(d: &Document) {
-    let count = d.info.as_ref().map_or(0, |i| i.page_sizes.len());
-    let text = if count == 0 { String::new() } else { format!("Page {} of {count}", d.page + 1) };
+/// "Page 3 of 12" in the window's subtitle, for the page at the top of the window.
+fn show_page_number(d: &mut Document) {
+    let count = d.layout.pages.len();
+    let page = (count > 0).then(|| top_page(d));
+    if page == d.shown {
+        return;
+    }
+    d.shown = page;
+    let text = page.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
     d.window.setSubtitle(&ns(&text));
 }
 
@@ -293,6 +406,12 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             closed(self.ivars().id);
+        }
+
+        /// A new width may need a new zoom (fit to width) and a new column of pages.
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            with(self.ivars().id, |d| relayout(d, None));
         }
     }
 );
@@ -338,16 +457,35 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
     let delegate = WindowDelegate::new(mtm, id);
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let view = PageView::new(mtm, id, frame);
-    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-    window.setContentView(Some(&view));
+    // The column of pages scrolls inside the window; scroll bars show only while scrolling.
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    scroll.setHasVerticalScroller(true);
+    scroll.setHasHorizontalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setBackgroundColor(&NSColor::underPageBackgroundColor());
+    scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    let view = PageView::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: scroll.contentSize() });
+    scroll.setDocumentView(Some(&view));
+    window.setContentView(Some(&scroll));
     window.makeFirstResponder(Some(&view));
     window.center();
 
     // The document thread wakes the main thread for each event it sends.
     let worker = Worker::spawn(move || dispatch2::DispatchQueue::main().exec_async(move || pump(id)));
     worker.send(Request::Open(path.clone()));
-    let doc = Document { path, worker, window: window.clone(), view, info: None, page: 0, image: None, wanted: None };
+    let doc = Document {
+        path,
+        worker,
+        window: window.clone(),
+        scroll,
+        view,
+        info: None,
+        zoom: Zoom::FitWidth,
+        layout: Layout::default(),
+        images: HashMap::new(),
+        wanted: Vec::new(),
+        shown: None,
+    };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
     window.makeKeyAndOrderFront(None);
@@ -407,17 +545,22 @@ fn handle(d: &mut Document, event: Event) -> After {
             if !info.title.is_empty() {
                 d.window.setTitle(&ns(&info.title));
             }
-            d.page = d.page.min(info.page_sizes.len().saturating_sub(1));
+            if d.info.as_ref().is_some_and(|old| old.generation != info.generation) {
+                d.images.clear();
+            }
             d.info = Some(info);
-            show_page_number(d);
-            d.view.setNeedsDisplay(true);
+            relayout(d, None);
         }
         Event::Page { key, page } => {
-            if d.wanted == Some(key) {
+            if d.wanted.contains(&key) {
                 if let Some(image) = cg_image(&page) {
-                    d.image = Some((key, image));
+                    d.images.insert(key.page, (key, image));
                 }
-                d.view.setNeedsDisplay(true);
+                let r = d.layout.pages.get(key.page).copied();
+                if let Some(r) = r {
+                    let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
+                    d.view.setNeedsDisplayInRect(rect);
+                }
             }
         }
         Event::RenderFailed { message, .. } => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
@@ -461,15 +604,5 @@ mod tests {
         assert_eq!(step_page(1, 3, Step::Last), 2);
         assert_eq!(step_page(2, 3, Step::First), 0);
         assert_eq!(step_page(0, 0, Step::Next), 0);
-    }
-
-    #[test]
-    fn a_page_is_fitted_and_centred_inside_the_padding() {
-        // A4 portrait in a wide view: the height decides.
-        let (rect, k) = fit((595.0, 842.0), (1000.0, 874.0));
-        assert!((rect.size.height - 842.0).abs() < 0.01);
-        assert!((k - 1.0).abs() < 1e-6);
-        assert_eq!(rect.origin.y, PAD);
-        assert_eq!(rect.origin.x, ((1000.0 - 595.0) / 2.0_f64).round());
     }
 }

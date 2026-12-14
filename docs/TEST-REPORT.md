@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.66 (commit `718dfc7`, plus changes not yet committed) |
+| Version tested | 1.1.69 (commit `de0cd48`, plus changes not yet committed) |
 | Date | 14 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 75 automated tests passed** |

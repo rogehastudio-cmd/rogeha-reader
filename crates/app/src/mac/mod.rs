@@ -8,6 +8,7 @@
 //! which has every feature but is not a Mac app.
 
 mod document;
+mod layout;
 
 use std::path::PathBuf;
 
@@ -45,8 +46,22 @@ define_class!(
             false
         }
 
+        /// Files opened from Finder (double-click, Open With, dropped on the Dock icon). Before the app
+        /// has finished starting, these come first, so no open panel is shown for them.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls.iter() {
+                if let Some(path) = url_path(&url) {
+                    document::open(self.mtm(), path);
+                }
+            }
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
+            // To the front, also when started from a terminal (which keeps the focus otherwise).
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
             // Nothing given on the command line: ask for a file, as Preview does.
             if !document::any_open() {
                 choose_and_open();
@@ -119,7 +134,7 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
     let quit = format!("Quit {name}");
     // Arrow keys as menu keys: the characters AppKit uses for them.
     let (up, down) = ("\u{F700}", "\u{F701}");
-    let menus: [(&str, Vec<MenuEntry>); 5] = [
+    let menus: [(&str, Vec<MenuEntry>); 6] = [
         (name, vec![
             (leak(about), Some(sel!(orderFrontStandardAboutPanel:)), "", cmd),
             ("-", None, "", cmd),
@@ -140,6 +155,12 @@ fn main_menu(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
             ("Copy", Some(sel!(copy:)), "c", cmd),
             ("Paste", Some(sel!(paste:)), "v", cmd),
             ("Select All", Some(sel!(selectAll:)), "a", cmd),
+        ]),
+        ("View", vec![
+            ("Actual Size", Some(sel!(zoomToActualSize:)), "0", cmd),
+            ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
+            ("Zoom In", Some(sel!(zoomIn:)), "=", cmd),
+            ("Zoom Out", Some(sel!(zoomOut:)), "-", cmd),
         ]),
         ("Go", vec![
             ("Previous Page", Some(sel!(previousPage:)), up, opt_cmd),
@@ -196,7 +217,6 @@ pub fn run(files: Vec<PathBuf>) {
     for file in files {
         document::open(mtm, file);
     }
-    app.activate();
     app.run();
     drop(delegate);
 }

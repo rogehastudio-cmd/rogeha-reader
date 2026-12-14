@@ -1,0 +1,165 @@
+//! Where the pages go in a document window: one column, top to bottom, centred, with space around and
+//! between them. All sizes are in points of the window; a page's size is its size in PDF points times
+//! the zoom (1.0 = real size: one PDF point is one screen point).
+
+/// Space around the column of pages, in points.
+pub const PAD: f64 = 16.0;
+/// Space between two pages, in points.
+pub const GAP: f64 = 12.0;
+/// The zoom range, and the steps of Zoom In and Zoom Out.
+pub const MIN_ZOOM: f64 = 0.25;
+pub const MAX_ZOOM: f64 = 4.0;
+const STEPS: [f64; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layout {
+    pub zoom: f64,
+    pub pages: Vec<Rect>,
+    /// The size of the whole column, at least the window's width.
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The pages of `sizes` (PDF points) at `zoom`, in a window `view_width` points wide.
+pub fn layout(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
+    let widest = sizes.iter().map(|s| s.0 as f64).fold(0.0, f64::max) * zoom;
+    let width = view_width.max(widest + 2.0 * PAD);
+    let mut y = PAD;
+    let pages = sizes
+        .iter()
+        .map(|&(w, h)| {
+            let (w, h) = (w as f64 * zoom, h as f64 * zoom);
+            let rect = Rect { x: ((width - w) / 2.0).round(), y, w, h };
+            y += h + GAP;
+            rect
+        })
+        .collect::<Vec<_>>();
+    let height = if pages.is_empty() { 0.0 } else { y - GAP + PAD };
+    Layout { zoom, pages, width, height }
+}
+
+/// The zoom at which the widest page fills a window `view_width` points wide.
+pub fn fit_width(sizes: &[(f32, f32)], view_width: f64) -> f64 {
+    let widest = sizes.iter().map(|s| s.0 as f64).fold(0.0, f64::max);
+    if widest <= 0.0 {
+        return 1.0;
+    }
+    ((view_width - 2.0 * PAD) / widest).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+/// The next zoom step up or down from `zoom`.
+pub fn step(zoom: f64, up: bool) -> f64 {
+    let next = if up {
+        STEPS.iter().copied().find(|s| *s > zoom + 0.005)
+    } else {
+        STEPS.iter().rev().copied().find(|s| *s < zoom - 0.005)
+    };
+    next.unwrap_or(if up { MAX_ZOOM } else { MIN_ZOOM })
+}
+
+impl Layout {
+    /// The page at height `y`: the first whose bottom (with the gap after it) is below `y`.
+    pub fn page_at(&self, y: f64) -> usize {
+        let i = self.pages.partition_point(|p| p.bottom() + GAP <= y);
+        i.min(self.pages.len().saturating_sub(1))
+    }
+
+    /// The pages that reach into the band from `top` to `bottom`.
+    pub fn pages_in(&self, top: f64, bottom: f64) -> std::ops::Range<usize> {
+        let first = self.pages.partition_point(|p| p.bottom() < top);
+        let end = self.pages.partition_point(|p| p.y < bottom);
+        first..end.max(first)
+    }
+
+    /// A point as a page and a place on it (0..1 across and down), to keep it in view when the zoom
+    /// or the window changes.
+    pub fn anchor(&self, x: f64, y: f64) -> Option<(usize, f64, f64)> {
+        let page = self.page_at(y);
+        let r = self.pages.get(page)?;
+        Some((page, (x - r.x) / r.w.max(1.0), (y - r.y) / r.h.max(1.0)))
+    }
+
+    /// Where an anchor is in this layout.
+    pub fn point(&self, (page, fx, fy): (usize, f64, f64)) -> Option<(f64, f64)> {
+        let r = self.pages.get(page)?;
+        Some((r.x + fx * r.w, r.y + fy * r.h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A4: (f32, f32) = (595.0, 842.0);
+
+    #[test]
+    fn pages_stack_in_one_centred_column() {
+        let l = layout(&[A4, (842.0, 595.0)], 1.0, 1000.0);
+        assert_eq!(l.width, 1000.0);
+        assert_eq!(l.pages[0], Rect { x: 203.0, y: PAD, w: 595.0, h: 842.0 });
+        assert_eq!(l.pages[1].y, PAD + 842.0 + GAP);
+        assert_eq!(l.pages[1].x, 79.0);
+        assert_eq!(l.height, PAD + 842.0 + GAP + 595.0 + PAD);
+    }
+
+    #[test]
+    fn a_column_wider_than_the_window_widens_the_view() {
+        let l = layout(&[A4], 2.0, 600.0);
+        assert_eq!(l.width, 1190.0 + 2.0 * PAD);
+        assert_eq!(l.pages[0].x, PAD);
+    }
+
+    #[test]
+    fn fit_width_fills_the_window_inside_the_padding() {
+        assert!((fit_width(&[A4], 595.0 + 2.0 * PAD) - 1.0).abs() < 1e-9);
+        assert_eq!(fit_width(&[A4], 10.0), MIN_ZOOM);
+        assert_eq!(fit_width(&[], 500.0), 1.0);
+    }
+
+    #[test]
+    fn zoom_steps_go_to_the_next_round_value() {
+        assert_eq!(step(1.0, true), 1.1);
+        assert_eq!(step(1.0, false), 0.9);
+        assert_eq!(step(1.03, true), 1.1);
+        assert_eq!(step(1.03, false), 1.0);
+        assert_eq!(step(MAX_ZOOM, true), MAX_ZOOM);
+        assert_eq!(step(MIN_ZOOM, false), MIN_ZOOM);
+    }
+
+    #[test]
+    fn the_page_at_a_height_and_the_pages_in_a_band() {
+        let l = layout(&[A4, A4, A4], 1.0, 800.0);
+        assert_eq!(l.page_at(0.0), 0);
+        assert_eq!(l.page_at(PAD + 842.0 + GAP + 1.0), 1);
+        assert_eq!(l.page_at(1e9), 2);
+        assert_eq!(l.pages_in(0.0, 100.0), 0..1);
+        assert_eq!(l.pages_in(800.0, 900.0), 0..2);
+        assert_eq!(l.pages_in(1e9, 2e9), 3..3);
+    }
+
+    #[test]
+    fn an_anchor_stays_on_the_same_spot_of_its_page_after_a_zoom() {
+        let small = layout(&[A4, A4], 1.0, 800.0);
+        let at = small.pages[1];
+        let anchor = small.anchor(at.x + at.w / 2.0, at.y + at.h / 4.0).unwrap();
+        assert_eq!(anchor.0, 1);
+        let big = layout(&[A4, A4], 2.0, 800.0);
+        let (x, y) = big.point(anchor).unwrap();
+        let r = big.pages[1];
+        assert!((x - (r.x + r.w / 2.0)).abs() < 1e-9 && (y - (r.y + r.h / 4.0)).abs() < 1e-9);
+    }
+}
