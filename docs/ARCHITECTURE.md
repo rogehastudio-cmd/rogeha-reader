@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.65 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.67 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -185,6 +185,27 @@ on purpose (decided 15 November 2026): separate windows can stand side by side, 
 the assistant's conversation, and do not ask about unsaved changes in another document. Tabs are for
 documents opened from inside the reader (Open, recent files, dropped files). Version 1.0.33 handed
 documents to the open reader instead; that was taken back in 1.0.34.
+
+## The macOS app (`crates/app/src/mac`)
+
+The Mac app is being written the way Rogeha Capture's was: the document engine and the assistant are
+shared, and the window around them is the Mac's own, in AppKit through `objc2`. On a Mac, `main.rs`
+starts `mac::run` instead of the egui window; `--egui` starts the egui window there too, which has every
+feature until the Mac app has them.
+
+- `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
+  with Open… ⌘O and Close ⌘W; Edit for text boxes; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓;
+  Window). Menu items have no target, so their actions go to the first responder that has them: the
+  page view of the front window, else the application delegate (Open…). With no file named at start, the
+  open panel is shown, as in Preview; closing the last window leaves the app running, as Mac apps do.
+- `mac/document.rs`: one window per document, each with its own document thread (`rogeha_core::Worker`).
+  The thread wakes the main thread through the main dispatch queue. The page view shows one page fitted
+  to the window and asks for it at the screen's own scale (Retina: two pixels per point), drawing the
+  last picture of that page, stretched, until the new one comes. The page number is the window's
+  subtitle. A password-protected file asks for its password in an alert.
+
+Scrolling through all pages, the sidebar, tabs, saving, editing, printing, the sandbox and the App Store
+package come in the next steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
 
@@ -410,8 +431,8 @@ names them.
 
 - Windows only so far. The engine and the window are portable and build and test on macOS and Linux
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
-  being ported the way Rogeha Capture was: the shared Rust code, with a native AppKit app (through
-  `objc2`) for the Mac. Shortcut hints already read "Cmd" on a Mac (`app::keys`).
+  being ported the way Rogeha Capture was (see "The macOS app"); so far it opens a document and shows
+  it a page at a time. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not
