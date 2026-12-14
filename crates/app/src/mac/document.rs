@@ -283,17 +283,25 @@ fn set_zoom(id: usize, zoom: Zoom, at: Option<CGPoint>) {
 /// at `at`, or the window's top left, in the same place in the window.
 fn relayout(d: &mut Document, at: Option<CGPoint>) {
     let Some(info) = d.info.as_ref() else { return };
-    let view_width = d.scroll.contentSize().width;
-    let zoom = match d.zoom {
-        Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
-        Zoom::Set(z) => z,
-    };
     let visible = d.view.visibleRect();
     let at = at.unwrap_or(CGPoint { x: visible.origin.x, y: visible.origin.y });
     let offset = (at.x - visible.origin.x, at.y - visible.origin.y);
     let anchor = if d.layout.pages.is_empty() { None } else { d.layout.anchor(at.x, at.y) };
-    d.layout = layout::layout(&info.page_sizes, zoom, view_width);
-    d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
+    // Twice at most: a column taller than the window brings a vertical scroll bar (with a mouse, the
+    // bar takes room), which makes the window narrower than the width the pages were fitted to.
+    for _ in 0..2 {
+        let view_width = d.scroll.contentSize().width;
+        let zoom = match d.zoom {
+            Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
+            Zoom::Set(z) => z,
+        };
+        d.layout = layout::layout(&info.page_sizes, zoom, view_width);
+        d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
+        d.scroll.tile();
+        if d.scroll.contentSize().width >= view_width - 0.5 {
+            break;
+        }
+    }
     if let Some((x, y)) = anchor.and_then(|a| d.layout.point(a)) {
         d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
     }
