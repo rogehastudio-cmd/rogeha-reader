@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.73 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.78 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -194,15 +194,20 @@ starts `mac::run` instead of the egui window; `--egui` starts the egui window th
 feature until the Mac app has them.
 
 - `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
-  with Open… ⌘O and Close ⌘W; Edit for text boxes; View with Actual Size ⌘0, Zoom to Width ⌘9, Zoom In
-  ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have no
-  target, so their actions go to the first responder that has them: the page view of the front window,
-  else the application delegate (Open…). Files opened from Finder arrive at the delegate
+  with Open… ⌘O and Close ⌘W; Edit for text boxes, with Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G;
+  View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Actual Size ⌘0, Zoom to Width ⌘9,
+  Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
+  no target, so their actions go up the responder chain: the window's delegate has the window's commands
+  (so they work also with the focus in the find field or the sidebar), Show Sidebar is the split view
+  controller's own, and the application delegate has Open…. Files opened from Finder arrive at the delegate
   (`application:openURLs:`), sometimes only after the app has finished starting. The open panel is shown
   only when AppKit says the app started without a file (`applicationOpenUntitledFile:`, also on a click
   on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
 - `mac/document.rs`: one window per document, each with its own document thread (`rogeha_core::Worker`).
-  The thread wakes the main thread through the main dispatch queue. The pages scroll in an
+  The thread wakes the main thread through the main dispatch queue. The window's content is an
+  `NSSplitViewController`: the sidebar item on the left, and on the right the page area (the find bar
+  over the pages). The window's delegate is also the table of contents' data source and the find
+  field's delegate. The pages scroll in an
   `NSScrollView`; its document view draws only the pages in the area AppKit asks for, and asks the
   thread for the pages on screen at the screen's own scale (Retina: two pixels per point). A page whose
   picture at the new scale is not ready shows its last one, stretched; pictures of pages more than two
@@ -210,16 +215,33 @@ feature until the Mac app has them.
   pages are laid out again whenever the scroll view's clip view changes size (a new window size, or a
   classic scroll bar appearing when a mouse is connected), so Zoom to Width always fits the room left. Keys: arrows and
   Page Up/Down scroll, Space a screen, Home/End and left/right go by page. A trackpad pinch zooms around
-  the pointer. A password-protected file asks for its password in an alert.
+  the pointer. A password-protected file asks for its password in an alert. The thread gets one list of
+  wanted pictures (`Request::Want`): the pages on screen first, then the sidebar's thumbnails in view.
+- `mac/sidebar.rs`: the sidebar, a sidebar `NSSplitViewItem` (the Mac's sidebar material, collapsing as
+  sidebars do). Thumbnails: a column of small pages with their numbers (`layout::thumbnails`), drawn from
+  the thread's thumbnail renders; the page at the top of the window is marked and kept in view, and a
+  click goes to a page. Table of contents: an `NSOutlineView` of the document's outline (headings nested
+  by level, expanded when there are at most 40); choosing a heading goes to its page. Table of Contents
+  is greyed out for a document without one. The headings are kept outside the document, so the outline
+  view can ask for them while the document is busy. The sidebar's state (hidden, thumbnails or contents)
+  carries to the next window and is kept in the user defaults (`Sidebar`) for the next launch; scripted
+  runs (`ROGEHA_DATA_DIR` set) do not save it.
+- `mac/find.rs`: the find bar (⌘F) above the pages: a search field, previous and next arrows, "3 of 12"
+  and Done. Return searches with the same `Request::Search` as the Windows find bar, then steps to the
+  next place (with Shift, the previous); Escape or Done closes the bar. Every place found is tinted on
+  its page and the current one gets the find colour (multiplied, so the letters stay readable); a place
+  out of view is scrolled to a third of the way down, as on Windows. A change to the document drops the
+  places found.
 - `mac/layout.rs`: where the pages go (one centred column, 16 points around it and 12 between pages),
-  the zoom that fits the widest page to the window, the zoom steps (25 % to 400 %), and anchors that keep
+  where the sidebar's thumbnails go (fitted to the sidebar's width, at most half size, with room for the
+  page numbers), the zoom that fits the widest page to the window, the zoom steps (25 % to 400 %), and anchors that keep
   a spot of a page in place when the zoom or the window's width changes. No AppKit, so it is tested
   anywhere.
 - `tools/bundle-mac.sh` makes `artifacts/Rogeha Reader.app` for testing: Info.plist with the kinds of
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-The sidebar, tabs, saving, editing, printing, the sandbox and the App Store package come in the next
+Tabs, recent files, saving, editing, printing, the sandbox and the App Store package come in the next
 steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
@@ -447,7 +469,7 @@ names them.
 - Windows only so far. The engine and the window are portable and build and test on macOS and Linux
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
-  Finder, and scrolls and zooms through them. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  Finder, scrolls and zooms through them, and has the sidebar (thumbnails, table of contents) and Find. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not
