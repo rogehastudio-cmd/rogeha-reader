@@ -106,7 +106,7 @@ pub(super) fn detach(f: &FindBar) {
     }
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
+pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }
 }
 

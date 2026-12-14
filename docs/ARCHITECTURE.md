@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.82 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.87 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -194,7 +194,9 @@ starts `mac::run` instead of the egui window; `--egui` starts the egui window th
 feature until the Mac app has them.
 
 - `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
-  with Open… ⌘O, Open Recent and Close ⌘W; Edit for text boxes, with Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G;
+  with Open… ⌘O, Open Recent, Close ⌘W, Save ⌘S and Save As… ⇧⌘S; Edit with Undo ⌘Z, Redo ⇧⌘Z, Copy
+  and Select All for the pages too, Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G; Tools with Highlight
+  Text ⌃⌘H, Underline Text ⌃⌘U and Strike Through Text;
   View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Actual Size ⌘0, Zoom to Width ⌘9,
   Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
   no target, so their actions go up the responder chain: the window's delegate has the window's commands
@@ -204,7 +206,9 @@ feature until the Mac app has them.
   name with their folders, and Clear Menu. When the app quits, each window's place and the list of open
   windows are written (`applicationWillTerminate:`, as no window closes one by one then). At the next
   launch those windows come back when the person keeps windows at quit (System Settings > Desktop & Dock,
-  the `NSQuitAlwaysKeepsWindows` default), as in Preview. Files opened from Finder arrive at the delegate
+  the `NSQuitAlwaysKeepsWindows` default), as in Preview. Quitting with unsaved changes asks about each
+  such window first (`applicationShouldTerminate:`) and, for those to be saved, answers "later" and quits
+  once the document threads report them saved (or stays open if one fails). Files opened from Finder arrive at the delegate
   (`application:openURLs:`), sometimes only after the app has finished starting. The open panel is shown
   only when AppKit says the app started without a file (`applicationOpenUntitledFile:`, also on a click
   on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
@@ -239,6 +243,13 @@ feature until the Mac app has them.
   its page and the current one gets the find colour (multiplied, so the letters stay readable); a place
   out of view is scrolled to a third of the way down, as on Windows. A change to the document drops the
   places found.
+- `mac/edit.rs`: changing a document. A drag over a page selects its text (`Request::SelectText`, the
+  latest answer kept, drawn in the selection colour); a click clears it; Copy puts the text on the
+  pasteboard; Select All selects the page at the top. Highlight, Underline and Strike Through mark the
+  selection (`Request::AddMarkup`, author: the Mac user's full name; only PDFs). Undo and Redo go to
+  the document thread's history. Save writes into the file, Save As… to a new one that the window then
+  shows. The close button shows the edited dot while there are unsaved changes, and closing asks
+  "Do you want to save the changes…?" with Save, Cancel and Don't Save (⌘D), as Mac apps do.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -254,7 +265,7 @@ feature until the Mac app has them.
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-Saving, editing, printing, the sandbox and the App Store package come in the next
+Notes and the comments list, forms, signing, the other tools, printing, the sandbox and the App Store package come in the next
 steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
@@ -482,7 +493,8 @@ names them.
 - Windows only so far. The engine and the window are portable and build and test on macOS and Linux
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
-  Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, and tabs. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
+  selection with Copy, highlight/underline/strike through, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

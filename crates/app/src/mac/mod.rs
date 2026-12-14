@@ -9,6 +9,7 @@
 //! but is not a Mac app.
 
 mod document;
+mod edit;
 mod find;
 mod layout;
 mod places;
@@ -21,7 +22,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventModifierFlags, NSMenu,
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu,
     NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, NSUserDefaults};
@@ -71,6 +72,13 @@ define_class!(
 
         /// Quitting closes no window one by one: each document's place, and which were open, are
         /// written here.
+        /// Quitting asks about each window with unsaved changes, as closing it would, and waits for the
+        /// saves asked for.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            should_terminate()
+        }
+
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             places::quitting(document::all_places());
@@ -133,6 +141,44 @@ impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: plain NSObject initialisation.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+thread_local! {
+    /// Saves still under way before the app may quit.
+    static SAVES_BEFORE_QUIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn should_terminate() -> NSApplicationTerminateReply {
+    let mut to_save = Vec::new();
+    for (id, name, window) in document::dirty_documents() {
+        window.makeKeyAndOrderFront(None);
+        match edit::ask_save(&name) {
+            edit::Choice::Cancel => return NSApplicationTerminateReply::TerminateCancel,
+            edit::Choice::DontSave => {}
+            edit::Choice::Save => to_save.push(id),
+        }
+    }
+    if to_save.is_empty() {
+        return NSApplicationTerminateReply::TerminateNow;
+    }
+    SAVES_BEFORE_QUIT.with(|n| n.set(to_save.len()));
+    for id in to_save {
+        edit::save(id, edit::AfterSave::Quit);
+    }
+    NSApplicationTerminateReply::TerminateLater
+}
+
+/// A save asked for by quitting finished (or failed, which stops the quit).
+pub(crate) fn save_done(ok: bool) {
+    let left = SAVES_BEFORE_QUIT.with(|n| n.get());
+    if left == 0 {
+        return;
+    }
+    let left = if ok { left - 1 } else { 0 };
+    SAVES_BEFORE_QUIT.with(|n| n.set(left));
+    if let Some(mtm) = MainThreadMarker::new().filter(|_| left == 0) {
+        NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(ok);
     }
 }
 
@@ -245,7 +291,7 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
     let quit = format!("Quit {name}");
     // Arrow keys as menu keys: the characters AppKit uses for them.
     let (up, down) = ("\u{F700}", "\u{F701}");
-    let menus: [(&str, Vec<MenuEntry>); 6] = [
+    let menus: [(&str, Vec<MenuEntry>); 7] = [
         (name, vec![
             (leak(about), Some(sel!(orderFrontStandardAboutPanel:)), "", cmd),
             ("-", None, "", cmd),
@@ -259,10 +305,15 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Open…", Some(sel!(openDocument:)), "o", cmd),
             ("-", None, "", cmd),
             ("Close", Some(sel!(performClose:)), "w", cmd),
+            ("Save", Some(sel!(saveDocument:)), "s", cmd),
+            ("Save As…", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
         ]),
-        // Cut to Select All are for text boxes (the find field, the password question); the page view
-        // has no text selection yet.
+        // Copy and Select All also work on the pages (the text of the page at the top); Cut and Paste
+        // only in text boxes (the find field, the password question).
         ("Edit", vec![
+            ("Undo", Some(sel!(undo:)), "z", cmd),
+            ("Redo", Some(sel!(redo:)), "z", shift_cmd),
+            ("-", None, "", cmd),
             ("Cut", Some(sel!(cut:)), "x", cmd),
             ("Copy", Some(sel!(copy:)), "c", cmd),
             ("Paste", Some(sel!(paste:)), "v", cmd),
@@ -289,6 +340,12 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("First Page", Some(sel!(firstPage:)), up, cmd),
             ("Last Page", Some(sel!(lastPage:)), down, cmd),
+        ]),
+        // Marks for the selected text, as in Preview's Tools > Annotate. Only PDFs keep them.
+        ("Tools", vec![
+            ("Highlight Text", Some(sel!(highlightText:)), "h", ctrl_cmd),
+            ("Underline Text", Some(sel!(underlineText:)), "u", ctrl_cmd),
+            ("Strike Through Text", Some(sel!(strikeThroughText:)), "", cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

@@ -20,7 +20,7 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCompositingOperation,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags,
     NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSRectFill,
     NSRectFillUsingOperation, NSResponder, NSScreen, NSScrollView, NSSearchFieldDelegate, NSSecureTextField,
     NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
@@ -32,8 +32,9 @@ use objc2_core_graphics::{
     CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL};
-use rogeha_core::{DocInfo, Event, PageImage, PageRgb, RenderKey, Request, Worker};
+use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
 
+use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
 use super::places::{self, Place};
@@ -52,7 +53,7 @@ const KEEP_AROUND: usize = 2;
 
 pub(super) struct Document {
     id: usize,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) worker: Worker,
     pub(super) window: Retained<NSWindow>,
     /// Holds the sidebar and the page area.
@@ -79,6 +80,9 @@ pub(super) struct Document {
     pub(super) search: Search,
     /// Where the reader was in this file last time, to go back to once it has opened.
     restore: Option<Place>,
+    pub(super) selection: Selection,
+    /// What happens once the save under way is done.
+    pub(super) after_save: AfterSave,
 }
 
 thread_local! {
@@ -108,6 +112,32 @@ fn place(d: &Document) -> Option<Place> {
         Zoom::Set(z) => Some(z),
     };
     Some(Place { path: d.path.clone(), page: top_page(d), zoom })
+}
+
+/// Asks to save changes before window `id` closes. Returns whether it may close now.
+fn should_close(id: usize) -> bool {
+    if !edit::is_dirty(id) {
+        return true;
+    }
+    let Some(name) = with(id, |d| file_name(&d.path)) else { return true };
+    match edit::ask_save(&name) {
+        Choice::Save => {
+            edit::save(id, AfterSave::Close);
+            false
+        }
+        Choice::DontSave => true,
+        Choice::Cancel => false,
+    }
+}
+
+/// The windows with unsaved changes, each with its file's name and window, in the order they opened.
+pub(super) fn dirty_documents() -> Vec<(usize, String, Retained<NSWindow>)> {
+    let mut ids: Vec<usize> = DOCUMENTS.with(|d| d.borrow().keys().copied().collect());
+    ids.sort();
+    ids.into_iter()
+        .filter(|id| edit::is_dirty(*id))
+        .filter_map(|id| with(id, |d| (id, file_name(&d.path), d.window.clone())))
+        .collect()
 }
 
 /// Every open document's place, in the order the windows were opened (for quitting).
@@ -164,6 +194,27 @@ define_class!(
                 // SAFETY: NSResponder implements keyDown: (it passes the key on, or beeps).
                 let _: () = unsafe { msg_send![super(self), keyDown: event] };
             }
+        }
+
+        /// Text is selected by dragging over it, as in Preview's text tool.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            edit::mouse_down(self.ivars().id, at);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            // Scroll when the drag leaves the window.
+            self.autoscroll(event);
+            edit::mouse_dragged(self.ivars().id, at);
+        }
+
+        /// The text cursor over the pages.
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            self.addCursorRect_cursor(self.visibleRect(), &NSCursor::IBeamCursor());
         }
 
         /// Trackpad pinch: zoom around the pointer.
@@ -345,14 +396,14 @@ fn draw(view: &PageView, dirty: CGRect) {
         let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
         Some(
             in_dirty
-                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p)))
+                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p), edit::marks(d, p)))
                 .collect::<Vec<_>>(),
         )
     })
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, marks) in pages {
+    for (r, image, marks, selected) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -365,6 +416,13 @@ fn draw(view: &PageView, dirty: CGRect) {
         CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
         CGContext::restore_g_state(Some(&ctx));
         draw_marks(&marks);
+        if !selected.is_empty() {
+            let colour = NSColor::selectedTextBackgroundColor();
+            colour.set();
+            for rect in selected {
+                NSRectFillUsingOperation(rect, NSCompositingOperation::Multiply);
+            }
+        }
     }
 }
 
@@ -466,6 +524,12 @@ define_class!(
     unsafe impl NSObjectProtocol for WindowDelegate {}
 
     unsafe impl NSWindowDelegate for WindowDelegate {
+        /// A window with unsaved changes asks first; with Save it closes once they are saved.
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _sender: &NSWindow) -> bool {
+            should_close(self.ivars().id)
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             closed(self.ivars().id);
@@ -580,6 +644,51 @@ define_class!(
             find::step(self.ivars().id, false);
         }
 
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            edit::copy(self.ivars().id);
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            edit::select_all(self.ivars().id);
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            edit::undo(self.ivars().id, false);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            edit::undo(self.ivars().id, true);
+        }
+
+        #[unsafe(method(saveDocument:))]
+        fn save_document(&self, _sender: Option<&AnyObject>) {
+            edit::save(self.ivars().id, AfterSave::Nothing);
+        }
+
+        #[unsafe(method(saveDocumentAs:))]
+        fn save_document_as(&self, _sender: Option<&AnyObject>) {
+            edit::save_as(self.ivars().id);
+        }
+
+        #[unsafe(method(highlightText:))]
+        fn highlight_text(&self, _sender: Option<&AnyObject>) {
+            edit::mark(self.ivars().id, MarkupKind::Highlight);
+        }
+
+        #[unsafe(method(underlineText:))]
+        fn underline_text(&self, _sender: Option<&AnyObject>) {
+            edit::mark(self.ivars().id, MarkupKind::Underline);
+        }
+
+        #[unsafe(method(strikeThroughText:))]
+        fn strike_through_text(&self, _sender: Option<&AnyObject>) {
+            edit::mark(self.ivars().id, MarkupKind::StrikeOut);
+        }
+
         #[unsafe(method(findFieldAction:))]
         fn find_field_action(&self, _sender: Option<&AnyObject>) {
             find::field_action(self.ivars().id);
@@ -643,6 +752,22 @@ define_class!(
 
 fn validate(id: usize, item: &NSMenuItem) -> bool {
     let action = item.action();
+    let Some(sel) = action else { return true };
+    if sel == sel!(copy:) {
+        return edit::has_selection(id);
+    }
+    if sel == sel!(undo:) || sel == sel!(redo:) {
+        return edit::can_undo(id, sel == sel!(redo:));
+    }
+    if sel == sel!(saveDocument:) {
+        return edit::is_dirty(id);
+    }
+    if sel == sel!(saveDocumentAs:) {
+        return edit::is_pdf(id);
+    }
+    if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) {
+        return edit::can_mark(id);
+    }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
     } else if action == Some(sel!(showContents:)) {
@@ -767,13 +892,15 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         find,
         search: Search::default(),
         restore,
+        selection: Selection::default(),
+        after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
     window.makeKeyAndOrderFront(None);
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
@@ -808,6 +935,10 @@ fn closed(id: usize) {
 /// longer borrowed (a dialog runs its own event loop).
 enum After {
     Nothing,
+    /// Saved, and the window was waiting to close.
+    Close,
+    /// A save failed: say why (and stop quitting).
+    SaveFailed(String),
     Password { path: PathBuf, wrong: bool },
     Failed(String),
 }
@@ -824,6 +955,16 @@ fn pump(id: usize) {
             None => return,
             Some(After::Nothing) => {}
             Some(After::Password { path, wrong }) => ask_password(id, path, wrong),
+            Some(After::Close) => {
+                if let Some(window) = with(id, |d| d.window.clone()) {
+                    window.close();
+                }
+                return;
+            }
+            Some(After::SaveFailed(text)) => {
+                super::save_done(false);
+                message("The document could not be saved", &text);
+            }
             Some(After::Failed(text)) => {
                 let (window, name) = match with(id, |d| (d.window.clone(), file_name(&d.path))) {
                     Some(w) => w,
@@ -847,7 +988,10 @@ fn handle(d: &mut Document, event: Event) -> After {
                 d.images.clear();
                 d.sidebar.images.clear();
                 find::forget(d);
+                edit::forget(d);
             }
+            // The dot in the close button, and the file's own edited mark.
+            d.window.setDocumentEdited(info.dirty);
             let first = d.info.is_none();
             d.info = Some(info);
             if let Some(zoom) = d.restore.as_ref().and_then(|p| p.zoom).filter(|_| first) {
@@ -891,11 +1035,29 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
         }
         Event::SearchResults { query, hits } => find::results(d, query, hits),
+        Event::Selection { page, seq, selection } => edit::selected(d, page, seq, selection),
+        Event::Saved(path) => {
+            if path != d.path {
+                // Save As: the window now shows the new file.
+                d.window.setTitle(&ns(&file_name(&path)));
+                d.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy()))));
+                d.path = path;
+            }
+            match std::mem::replace(&mut d.after_save, AfterSave::Nothing) {
+                AfterSave::Nothing => {}
+                AfterSave::Close => return After::Close,
+                AfterSave::Quit => super::save_done(true),
+            }
+        }
         Event::Outline(items) => sidebar::set_contents(d, d.id, items),
         Event::RenderFailed { key, message } if !key.thumb => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
         Event::PasswordNeeded { path, wrong } => return After::Password { path, wrong },
         // Before the document is open, an error means it could not be opened.
         Event::Error(text) if d.info.is_none() => return After::Failed(text),
+        Event::Error(text) if d.after_save != AfterSave::Nothing => {
+            d.after_save = AfterSave::Nothing;
+            return After::SaveFailed(text);
+        }
         Event::Error(text) => d.window.setSubtitle(&ns(&text)),
         _ => {}
     }
