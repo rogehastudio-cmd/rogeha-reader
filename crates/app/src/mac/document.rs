@@ -119,15 +119,18 @@ fn should_close(id: usize) -> bool {
     if !edit::is_dirty(id) {
         return true;
     }
-    let Some(name) = with(id, |d| file_name(&d.path)) else { return true };
-    match edit::ask_save(&name) {
-        Choice::Save => {
-            edit::save(id, AfterSave::Close);
-            false
+    let Some((name, window)) = with(id, |d| (file_name(&d.path), d.window.clone())) else { return true };
+    edit::ask_save_in_sheet(&window, &name, move |choice| match choice {
+        Choice::Save => edit::save(id, AfterSave::Close),
+        // `close` does not ask `windowShouldClose:` again.
+        Choice::DontSave => {
+            if let Some(window) = with(id, |d| d.window.clone()) {
+                window.close();
+            }
         }
-        Choice::DontSave => true,
-        Choice::Cancel => false,
-    }
+        Choice::Cancel => {}
+    });
+    false
 }
 
 /// The windows with unsaved changes, each with its file's name and window, in the order they opened.

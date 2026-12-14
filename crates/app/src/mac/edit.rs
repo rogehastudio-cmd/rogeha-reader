@@ -8,10 +8,13 @@
 
 use std::path::PathBuf;
 
+use block2::RcBlock;
 use objc2::MainThreadMarker;
+use objc2::MainThreadOnly;
+use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSModalResponseOK, NSPasteboard,
-    NSPasteboardTypeString, NSSavePanel,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertThirdButtonReturn, NSApplication, NSModalResponse, NSModalResponseOK,
+    NSPasteboard, NSPasteboardTypeString, NSSavePanel, NSWindow,
 };
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::NSArray;
@@ -210,29 +213,66 @@ pub(super) enum Choice {
     Cancel,
 }
 
-/// Asks whether to save the changes to `name`, with the Mac's usual buttons and wording.
-pub(super) fn ask_save(name: &str) -> Choice {
-    let Some(mtm) = MainThreadMarker::new() else { return Choice::Cancel };
+/// The "save changes?" question for `name`, with the Mac's usual wording and buttons: Save, Cancel and
+/// Don't Save (⌘D).
+fn save_question(mtm: MainThreadMarker, name: &str) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns(&format!("Do you want to save the changes made to the document \u{201c}{name}\u{201d}?")));
     alert.setInformativeText(&ns("Your changes will be lost if you don\u{2019}t save them."));
     alert.addButtonWithTitle(&ns("Save"));
     alert.addButtonWithTitle(&ns("Cancel"));
     let dont = alert.addButtonWithTitle(&ns("Don\u{2019}t Save"));
-    // ⌘D, as in every Mac app's save question.
     dont.setKeyEquivalent(&ns("d"));
     dont.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Command);
-    NSApplication::sharedApplication(mtm).activate();
-    match alert.runModal() {
-        r if r == NSAlertFirstButtonReturn => Choice::Save,
-        r if r == NSAlertSecondButtonReturn => Choice::Cancel,
-        _ => Choice::DontSave,
+    alert
+}
+
+/// Which button answered the question. Anything else (the session was stopped or aborted) keeps the
+/// changes: only the Don't Save button throws them away.
+fn choice(response: NSModalResponse) -> Choice {
+    if response == NSAlertFirstButtonReturn {
+        Choice::Save
+    } else if response == NSAlertThirdButtonReturn {
+        Choice::DontSave
+    } else {
+        Choice::Cancel
     }
+}
+
+/// Asks whether to save the changes to `name`, in a dialog of its own (used while quitting).
+pub(super) fn ask_save(name: &str) -> Choice {
+    let Some(mtm) = MainThreadMarker::new() else { return Choice::Cancel };
+    let alert = save_question(mtm, name);
+    NSApplication::sharedApplication(mtm).activate();
+    choice(alert.runModal())
+}
+
+/// Asks whether to save the changes to `name` in a sheet on `window`, as a Mac app does when one of its
+/// windows closes; `answer` gets the choice once a button is pressed. The window keeps working
+/// meanwhile, and a second close while the sheet is up asks nothing more.
+pub(super) fn ask_save_in_sheet(window: &NSWindow, name: &str, answer: impl Fn(Choice) + 'static) {
+    if window.attachedSheet().is_some() {
+        return;
+    }
+    let alert = save_question(window.mtm(), name);
+    let handler = RcBlock::new(move |response: NSModalResponse| answer(choice(response)));
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&handler));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_app_kit::NSAlertSecondButtonReturn;
+
+    #[test]
+    fn only_the_dont_save_button_throws_changes_away() {
+        assert_eq!(choice(NSAlertFirstButtonReturn), Choice::Save);
+        assert_eq!(choice(NSAlertSecondButtonReturn), Choice::Cancel);
+        assert_eq!(choice(NSAlertThirdButtonReturn), Choice::DontSave);
+        // A stopped or aborted modal session (NSModalResponseStop, NSModalResponseAbort).
+        assert_eq!(choice(-1000), Choice::Cancel);
+        assert_eq!(choice(-1001), Choice::Cancel);
+    }
 
     #[test]
     fn a_point_on_a_zoomed_page_is_found_in_page_points_and_kept_on_the_page() {
