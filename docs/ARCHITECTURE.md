@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.87 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.88 (14 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -247,9 +247,13 @@ feature until the Mac app has them.
   latest answer kept, drawn in the selection colour); a click clears it; Copy puts the text on the
   pasteboard; Select All selects the page at the top. Highlight, Underline and Strike Through mark the
   selection (`Request::AddMarkup`, author: the Mac user's full name; only PDFs). Undo and Redo go to
-  the document thread's history. Save writes into the file, Save As… to a new one that the window then
+  the document thread's history, through the document window's own small `NSWindow` subclass
+  (`DocumentWindow` in `mac/document.rs`), because NSWindow answers them itself, from its empty undo
+  manager, before the window's delegate is asked. Save writes into the file, Save As… to a new one that the window then
   shows. The close button shows the edited dot while there are unsaved changes, and closing asks
-  "Do you want to save the changes…?" with Save, Cancel and Don't Save (⌘D), as Mac apps do.
+  "Do you want to save the changes…?" in a sheet on the window, with Save, Cancel and Don't Save (⌘D),
+  as Mac apps do (quitting asks the same in a dialog per window). Only the Don't Save button throws the
+  changes away; a question ended any other way keeps them.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
