@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.88 (14 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.92 (15 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -195,9 +195,9 @@ feature until the Mac app has them.
 
 - `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
   with Open… ⌘O, Open Recent, Close ⌘W, Save ⌘S and Save As… ⇧⌘S; Edit with Undo ⌘Z, Redo ⇧⌘Z, Copy
-  and Select All for the pages too, Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G; Tools with Highlight
-  Text ⌃⌘H, Underline Text ⌃⌘U and Strike Through Text;
-  View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Actual Size ⌘0, Zoom to Width ⌘9,
+  and Select All for the pages too, Delete for the chosen comment, Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G; Tools with Highlight
+  Text ⌃⌘H, Underline Text ⌃⌘U, Strike Through Text, Add Note ⌃⌘N and Comment on Selected Text;
+  View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Comments ⌥⌘4, Actual Size ⌘0, Zoom to Width ⌘9,
   Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
   no target, so their actions go up the responder chain: the window's delegate has the window's commands
   (so they work also with the focus in the find field or the sidebar), Show Sidebar is the split view
@@ -229,12 +229,12 @@ feature until the Mac app has them.
   the pointer. A password-protected file asks for its password in an alert. The thread gets one list of
   wanted pictures (`Request::Want`): the pages on screen first, then the sidebar's thumbnails in view.
 - `mac/sidebar.rs`: the sidebar, a sidebar `NSSplitViewItem` (the Mac's sidebar material, collapsing as
-  sidebars do). Thumbnails: a column of small pages with their numbers (`layout::thumbnails`), drawn from
+  sidebars do), with thumbnails, the table of contents or the comments (`mac/comments.rs`). Thumbnails: a column of small pages with their numbers (`layout::thumbnails`), drawn from
   the thread's thumbnail renders; the page at the top of the window is marked and kept in view, and a
   click goes to a page. Table of contents: an `NSOutlineView` of the document's outline (headings nested
   by level, expanded when there are at most 40); choosing a heading goes to its page. Table of Contents
   is greyed out for a document without one. The headings are kept outside the document, so the outline
-  view can ask for them while the document is busy. The sidebar's state (hidden, thumbnails or contents)
+  view can ask for them while the document is busy. The sidebar's state (hidden, thumbnails, contents or comments)
   carries to the next window and is kept in the user defaults (`Sidebar`) for the next launch; scripted
   runs (`ROGEHA_DATA_DIR` set) do not save it.
 - `mac/find.rs`: the find bar (⌘F) above the pages: a search field, previous and next arrows, "3 of 12"
@@ -246,7 +246,9 @@ feature until the Mac app has them.
 - `mac/edit.rs`: changing a document. A drag over a page selects its text (`Request::SelectText`, the
   latest answer kept, drawn in the selection colour); a click clears it; Copy puts the text on the
   pasteboard; Select All selects the page at the top. Highlight, Underline and Strike Through mark the
-  selection (`Request::AddMarkup`, author: the Mac user's full name; only PDFs). Undo and Redo go to
+  selection (`Request::AddMarkup`, author: the Mac user's full name, in that author's comment colour,
+  `rogeha_core::author_color`, as on Windows; only PDFs). A click (the mouse up without a drag) goes to
+  `mac/comments.rs`. Undo and Redo go to
   the document thread's history, through the document window's own small `NSWindow` subclass
   (`DocumentWindow` in `mac/document.rs`), because NSWindow answers them itself, from its empty undo
   manager, before the window's delegate is asked. Save writes into the file, Save As… to a new one that the window then
@@ -254,6 +256,18 @@ feature until the Mac app has them.
   "Do you want to save the changes…?" in a sheet on the window, with Save, Cancel and Don't Save (⌘D),
   as Mac apps do (quitting asks the same in a dialog per window). Only the Don't Save button throws the
   changes away; a question ended any other way keeps them.
+- `mac/comments.rs`: the document's comments (annotations). The list is asked for once
+  (`Request::ListAnnotations`) and the document thread sends it again after every change. View >
+  Comments shows it in the sidebar, a row per comment (page, kind, author with their colour, the first
+  words). A click on a row, or on a comment on the page (the topmost one; marked text counts by its
+  lines), outlines it in the accent colour and opens an `NSPopover` beside it with its text, Delete and
+  Done (⌘Return). Whatever closes the popover keeps the text (`EditAnnotation`), as Preview's notes do;
+  the text is taken before the popover is told to close, because it says it has closed only after its
+  animation. Tools > Add Note makes the next click on a page (cross-hair cursor, Escape cancels) open a
+  popover for a new note, added (`AddNote`) only if something was written; Comment on Selected Text
+  saves a highlight that carries the comment. Edit > Delete, ⌫ and the popover's Delete remove the
+  chosen comment (`DeleteAnnotation`). The window's delegate is the popovers' delegate and takes their
+  buttons.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -269,7 +283,7 @@ feature until the Mac app has them.
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-Notes and the comments list, forms, signing, the other tools, printing, the sandbox and the App Store package come in the next
+Forms, signing, the other tools, printing, the sandbox and the App Store package come in the next
 steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
@@ -498,7 +512,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

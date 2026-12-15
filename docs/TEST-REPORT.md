@@ -6,8 +6,8 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.87 (commit `c9a7be9`, plus changes not yet committed) |
-| Date | 14 December 2026 |
+| Version tested | 1.1.91 (commit `907d930`, plus changes not yet committed) |
+| Date | 15 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 76 automated tests passed** |
 
@@ -219,6 +219,9 @@ each line says which build it was done on.
 | The Mac app, step 6a, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a copy of the 12-page test PDF opened with `open -a`; then driven by hand through computer use (drags on the page, the menu bar, the window's close button), in the background | 1.1.85 | No warnings; all tests pass (52 in the reader). A drag selected text across two lines in the selection colour; Tools > Highlight Text marked it yellow. Found: Edit > Undo and Redo stayed grey after a change, because NSWindow answers them itself before its delegate; fixed in 1.1.86 with a window subclass. Closing the window with changes showed no question that could be seen and saved the file (two `%%EOF`, the marks in it); the question is a sheet on the window from 1.1.87, and only Don't Save throws changes away |
 | The Mac app, step 6a, the Undo fix | The same, on 1.1.86 | 1.1.86 | No warnings. Underline Text and Strike Through Text marked their selections in red; Undo took the underline away and Redo brought it back |
 | The Mac app, step 6a, the save question | The same, on 1.1.87: a highlight, then the close button | 1.1.87 | No warnings; all 99 tests pass (53 in the reader). The sheet "Do you want to save the changes made to the document “edit-test.pdf”?" with Save, Don't Save and Cancel came down from the title bar. Cancel kept the window and its change; Save saved and closed it; File > Open Recent showed the file and opened it with the highlight in it. Nothing logged |
+| The Mac app, step 6b (comments), type-checked for macOS | `cargo clippy --target aarch64-apple-darwin` on the scratch crate with `src/mac` | 1.1.90, 1.1.91 | No errors, no warnings |
+| The Mac app, step 6b, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; a copy of the 12-page test PDF opened with `-Sidebar Comments`; driven by hand through computer use in the background | 1.1.90 | No warnings; all 102 tests pass (56 in the reader). The empty list explains how to add comments. A highlight showed in the list with its colour and was outlined on the page; Edit > Delete took it away and Undo brought it back. Found: Tools > Add Note and a click on the page showed no popover, because a transient popover closes when its app is not the active one; changed in 1.1.91 to close only with a click in its window. The row's first line wrapped and hid the author; now one line ending in "…" |
+| The Mac app, step 6b, the popover fix | The same, on 1.1.91 | 1.1.91 | No warnings; all 102 tests pass. Add Note, a click on the page: the popover "New note, page 1" opened beside the spot; text typed and Done added the note (listed with the author, outlined). A click on the note opened it with Delete; changed text was kept when a click elsewhere on the page closed the popover, and the chosen comment was let go. Comment on Selected Text saved a highlight carrying the comment. A click on a row opened its comment; Delete in the popover removed it. File > Save: the file then held the highlight with its comment and no note (one incremental save). Nothing from the reader in the system log |
 
 ## Measurements
 
@@ -249,12 +252,14 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: the Mac app (1.1.87) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
-  recent files with their places, opens documents as tabs, selects text, marks it, undoes and saves. Comments,
-  forms, signing and the other tools are not in it yet, and it cannot print. Not tried there by hand: the keys
-  that scroll, a trackpad pinch, clicks on thumbnails and headings, Find with its marks on the pages, Copy (the
-  computer-use tools leave the pasteboard alone), Save As…, Don't Save in the closing sheet, and quitting with
-  unsaved changes. Linux builds and passes the tests (1.1.65) but has no app of its own.
+- macOS: the Mac app (1.1.91) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
+  recent files with their places, opens documents as tabs, selects text, marks it, has notes and comments
+  with their list, undoes and saves. Forms, signing and the other tools are not in it yet, and it cannot
+  print. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
+  Find with its marks on the pages, Copy (the computer-use tools leave the pasteboard alone), Save As…,
+  Don't Save in the closing sheet, quitting with unsaved changes, Escape and ⌫ for comments, and the
+  comments list with VoiceOver (it is drawn, not a table, so VoiceOver does not read it yet). Linux builds
+  and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build
 
