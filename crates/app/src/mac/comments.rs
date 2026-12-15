@@ -16,7 +16,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSPopover,
+    NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSPopover,
     NSPopoverBehavior, NSResponder, NSScrollView, NSStringDrawing, NSTextField, NSTextView, NSView, NSViewController,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -381,7 +382,9 @@ fn build_popover(mtm: MainThreadMarker, delegate: &document::WindowDelegate, tit
     let popover = NSPopover::new(mtm);
     popover.setContentViewController(Some(&controller));
     popover.setContentSize(CGSize { width: w, height: h });
-    popover.setBehavior(NSPopoverBehavior::Transient);
+    // Closes with a click in its window, not when another app comes to the front (so text can be
+    // copied from it).
+    popover.setBehavior(NSPopoverBehavior::Semitransient);
     popover.setDelegate(Some(ProtocolObject::from_ref(delegate)));
     (popover, view)
 }
@@ -519,7 +522,7 @@ fn draw_list(view: &CommentList) {
         } else {
             (NSColor::secondaryLabelColor(), NSColor::labelColor())
         };
-        draw_text(&head, &small, &first, CGRect { origin: CGPoint { x: 29.0, y: y + 5.0 }, size: CGSize { width: width - 41.0, height: 16.0 } });
+        draw_line(&head, &small, &first, CGRect { origin: CGPoint { x: 29.0, y: y + 5.0 }, size: CGSize { width: width - 41.0, height: 16.0 } });
         let (text, colour) = if text.is_empty() {
             (if kind == AnnotKind::Note { "(empty note)" } else { "(no text)" }.to_string(), if on_accent { first.clone() } else { NSColor::tertiaryLabelColor() })
         } else {
@@ -537,6 +540,23 @@ fn draw_text(text: &str, font: &NSFont, colour: &NSColor, rect: CGRect) {
     // expects for them (a font and a colour).
     unsafe {
         let attributes = NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[font, colour]);
+        ns(text).drawInRect_withAttributes(rect, Some(&attributes));
+    }
+}
+
+/// Draws `text` on one line in `rect`, ending in "…" when it does not fit.
+fn draw_line(text: &str, font: &NSFont, colour: &NSColor, rect: CGRect) {
+    let style = NSMutableParagraphStyle::new();
+    style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    let font: &AnyObject = font;
+    let colour: &AnyObject = colour;
+    let style: &AnyObject = &style;
+    // SAFETY: as in `draw_text`; a paragraph style is the value AppKit expects for its key.
+    unsafe {
+        let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
+            &[font, colour, style],
+        );
         ns(text).drawInRect_withAttributes(rect, Some(&attributes));
     }
 }
