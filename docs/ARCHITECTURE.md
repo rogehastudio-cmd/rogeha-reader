@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.95 (15 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.100 (15 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -196,7 +196,7 @@ feature until the Mac app has them.
 - `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
   with Open… ⌘O, Open Recent, Close ⌘W, Save ⌘S and Save As… ⇧⌘S; Edit with Undo ⌘Z, Redo ⇧⌘Z, Copy
   and Select All for the pages too, Delete for the chosen comment, Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G; Tools with Highlight
-  Text ⌃⌘H, Underline Text ⌃⌘U, Strike Through Text, Add Note ⌃⌘N and Comment on Selected Text;
+  Text ⌃⌘H, Underline Text ⌃⌘U, Strike Through Text, Add Note ⌃⌘N, Comment on Selected Text and Sign…;
   View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Comments ⌥⌘4, Actual Size ⌘0, Zoom to Width ⌘9,
   Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
   no target, so their actions go up the responder chain: the window's delegate has the window's commands
@@ -280,6 +280,18 @@ feature until the Mac app has them.
   its end (`controlTextDidEndEditing:`). While a field is typed in, Undo undoes the typing (the window's
   own undo manager), not the document. A checkbox switches and a radio button is chosen (`SetChecked`);
   a dropdown or list shows its choices in a menu under it with the current one ticked (`formChoice:`).
+- `mac/sign.rs`: signing by hand (Tools > Sign…), as Preview does. A sheet on the window offers three
+  ways to make the signature: Draw (a white pad that takes the trackpad or the mouse, strokes kept in
+  pad points and turned into the same `SignatureArt::Strokes` as on Windows), Type (a name, drawn in
+  the signature typeface) and Picture (a photo or scan; the open panel starts in the document's folder
+  and the paper around the ink is taken away by `rogeha_core::load_signature_image`), each in blue or
+  black ink. "Remember this signature on this Mac" keeps it with the Windows reader's saved signatures
+  (`app::sign`'s store in the data folder, so both share them); the saved ones are shown under the pad
+  on white and a click uses one, Remove forgets it. Place on Page closes the sheet; the next click on a
+  page puts the signature there (cross-hair cursor), where it can be dragged and resized by its corner
+  handle, kept inside the page. A small panel under it has Apply Signature (Return) and Cancel
+  (Escape); Apply stamps it with `Request::StampSignature`, so it is one step in Undo. This is a
+  picture of a signature, not a digital signature with a certificate; the sheet says so.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -295,8 +307,8 @@ feature until the Mac app has them.
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-Signing, the other tools, printing, the sandbox and the App Store package come in the next
-steps; the plan is in the pull requests named "macOS: …".
+Signing with a certificate and the signatures list, the other tools, printing, the sandbox and the App
+Store package come in the next steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
 
@@ -524,7 +536,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

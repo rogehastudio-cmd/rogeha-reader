@@ -324,7 +324,9 @@ fn build_sheet(mtm: MainThreadMarker, id: usize, delegate: &document::WindowDele
                 break;
             }
             let sig = Sig { art: art.clone(), aspect: *aspect, ink: *ink };
-            let use_it = button("", sel!(signUseSaved:));
+            // The title is not shown, but VoiceOver reads it.
+            let use_it = button(&format!("Saved signature {}", i + 1), sel!(signUseSaved:));
+            use_it.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             use_it.setTag(i as isize);
             use_it.setBezelStyle(objc2_app_kit::NSBezelStyle::SmallSquare);
             if let Some(image) = sig.on_paper(360) {
