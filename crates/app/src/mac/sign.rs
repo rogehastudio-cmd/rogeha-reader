@@ -15,7 +15,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSImage, NSImageScaling, NSModalResponseOK,
+    NSBackingStoreType, NSBezierPath, NSBox, NSBoxType, NSTitlePosition, NSButton, NSColor, NSEvent, NSFont, NSImage, NSImageScaling, NSModalResponseOK,
     NSOpenPanel, NSResponder, NSSegmentSwitchTracking, NSSegmentedControl, NSStringDrawing, NSTextField, NSView, NSWindow,
     NSWindowStyleMask,
 };
@@ -101,8 +101,8 @@ struct Placement {
     /// The page and box (page points, top-left origin, as shown) once the page has been clicked.
     at: Option<(usize, (f32, f32, f32, f32))>,
     drag: Option<Drag>,
-    /// Apply Signature and Cancel, under the box.
-    bar: Retained<NSView>,
+    /// Apply Signature and Cancel, under the box (in the page view once the box is on a page).
+    bar: Retained<NSBox>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -704,8 +704,15 @@ fn start_placing(id: usize, sig: Sig) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(delegate) = document::delegate(id) else { return };
     let target: &AnyObject = &delegate;
-    // Apply Signature and Cancel, shown under the box once it is on a page.
-    let bar = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 250.0, 32.0));
+    // Apply Signature and Cancel, on a small panel of their own under the box once it is on a page.
+    let bar = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, 0.0, 250.0, 40.0));
+    bar.setBoxType(NSBoxType::Custom);
+    bar.setTitlePosition(NSTitlePosition::NoTitle);
+    bar.setFillColor(&NSColor::windowBackgroundColor());
+    bar.setBorderColor(&NSColor::separatorColor());
+    bar.setBorderWidth(1.0);
+    bar.setCornerRadius(8.0);
+    bar.setContentViewMargins(CGSize { width: 0.0, height: 0.0 });
     // SAFETY: the delegate has both actions and outlives the buttons (they go with the window).
     let apply = unsafe { NSButton::buttonWithTitle_target_action(&ns("Apply Signature"), Some(target), Some(sel!(signApply:)), mtm) };
     apply.sizeToFit();
@@ -714,16 +721,16 @@ fn start_placing(id: usize, sig: Sig) {
     let cancel = unsafe { NSButton::buttonWithTitle_target_action(&ns("Cancel"), Some(target), Some(sel!(signCancelPlacing:)), mtm) };
     cancel.sizeToFit();
     let cw = cancel.frame().size.width.max(72.0);
-    apply.setFrame(rect(0.0, 2.0, aw, 28.0));
-    cancel.setFrame(rect(aw + 8.0, 2.0, cw, 28.0));
-    bar.setFrameSize(CGSize { width: aw + 8.0 + cw, height: 32.0 });
-    bar.addSubview(&apply);
-    bar.addSubview(&cancel);
-    bar.setHidden(true);
+    apply.setFrame(rect(6.0, 6.0, aw, 28.0));
+    cancel.setFrame(rect(6.0 + aw + 8.0, 6.0, cw, 28.0));
+    bar.setFrameSize(CGSize { width: aw + cw + 20.0, height: 40.0 });
+    if let Some(inside) = bar.contentView() {
+        inside.addSubview(&apply);
+        inside.addSubview(&cancel);
+    }
     let image = sig.image(900);
     let view = with(id, |d| {
         d.selection.current = None;
-        d.view.addSubview(&bar);
         d.signing.placing = Some(Placement { sig, image, at: None, drag: None, bar });
         d.window.setSubtitle(&ns("Click on the page where the signature goes"));
         d.view.setNeedsDisplay(true);
@@ -824,7 +831,10 @@ fn moved(d: &Document) {
     let x = (r.origin.x + r.size.width / 2.0 - size.width / 2.0).clamp(visible.origin.x + 8.0, (visible.origin.x + visible.size.width - size.width - 8.0).max(visible.origin.x));
     let y = (r.origin.y + r.size.height + 10.0).min(visible.origin.y + visible.size.height - size.height - 8.0);
     placing.bar.setFrameOrigin(CGPoint { x, y });
-    placing.bar.setHidden(false);
+    // SAFETY: only asked whether it has one; the view it would return is not kept.
+    if unsafe { placing.bar.superview() }.is_none() {
+        d.view.addSubview(&placing.bar);
+    }
     d.view.setNeedsDisplay(true);
 }
 
