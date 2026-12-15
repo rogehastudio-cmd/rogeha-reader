@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.92 (15 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.95 (15 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -268,6 +268,18 @@ feature until the Mac app has them.
   saves a highlight that carries the comment. Edit > Delete, ⌫ and the popover's Delete remove the
   chosen comment (`DeleteAnnotation`). The window's delegate is the popovers' delegate and takes their
   buttons.
+- `mac/forms.rs`: filling in forms, as in Preview. The fields are asked for once (`Request::ListFields`)
+  and come again after every change; those that can be filled are tinted light blue on the page. A click
+  on a field comes before the comments (as on Windows), and a drag that starts in one selects no text.
+  A text field is typed in place: an `NSTextField` (`NSSecureTextField` for a password field) laid
+  exactly over it, paper white with black letters sized to the field, moved with the page when the zoom
+  or window changes. Return finishes (a new line in a field of several lines), Tab and ⇧Tab go to the
+  next or previous text field, Escape throws the typing away; a click elsewhere, Save, closing the
+  window or the field ending by itself keeps it (`SetField`, only if it changed). The window's delegate
+  gets the field's key commands before the find field's (`control:textView:doCommandBySelector:`) and
+  its end (`controlTextDidEndEditing:`). While a field is typed in, Undo undoes the typing (the window's
+  own undo manager), not the document. A checkbox switches and a radio button is chosen (`SetChecked`);
+  a dropdown or list shows its choices in a menu under it with the current one ticked (`formChoice:`).
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -283,7 +295,7 @@ feature until the Mac app has them.
   file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
   ad hoc signing. No icon, sandbox or distribution signing yet.
 
-Forms, signing, the other tools, printing, the sandbox and the App Store package come in the next
+Signing, the other tools, printing, the sandbox and the App Store package come in the next
 steps; the plan is in the pull requests named "macOS: …".
 
 ## Printing
@@ -512,7 +524,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

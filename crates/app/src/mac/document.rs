@@ -35,6 +35,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectP
 use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
 
 use super::comments::{self, Comments};
+use super::forms::{self, Forms};
 use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
@@ -83,6 +84,7 @@ pub(super) struct Document {
     restore: Option<Place>,
     pub(super) selection: Selection,
     pub(super) comments: Comments,
+    pub(super) forms: Forms,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -386,6 +388,7 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
             d.view.scrollPoint(CGPoint { x: (x - offset.0).max(0.0), y: (y - offset.1).max(0.0) });
         }
     }
+    forms::relayout(d);
     d.view.setNeedsDisplay(true);
     show_page_number(d);
 }
@@ -417,14 +420,17 @@ fn draw(view: &PageView, dirty: CGRect) {
         let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
         Some(
             in_dirty
-                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p), edit::marks(d, p), comments::outline(d, p)))
+                .map(|p| {
+                    let image = d.images.get(&p).map(|(_, image)| image.clone());
+                    (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p))
+                })
                 .collect::<Vec<_>>(),
         )
     })
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, marks, selected, outline) in pages {
+    for (r, image, fields, marks, selected, outline) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -436,6 +442,7 @@ fn draw(view: &PageView, dirty: CGRect) {
         CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
         CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
         CGContext::restore_g_state(Some(&ctx));
+        forms::draw_boxes(&fields);
         draw_marks(&marks);
         if !selected.is_empty() {
             let colour = NSColor::selectedTextBackgroundColor();
@@ -550,13 +557,23 @@ define_class!(
     /// edited (the find field) still undoes its typing first.
     impl DocumentWindow {
         #[unsafe(method(undo:))]
-        fn undo(&self, _sender: Option<&AnyObject>) {
-            edit::undo(self.ivars().id, false);
+        fn undo(&self, sender: Option<&AnyObject>) {
+            if forms::editing(self.ivars().id) {
+                // SAFETY: NSWindow implements undo: (its undo manager has the typing).
+                let _: () = unsafe { msg_send![super(self), undo: sender] };
+            } else {
+                edit::undo(self.ivars().id, false);
+            }
         }
 
         #[unsafe(method(redo:))]
-        fn redo(&self, _sender: Option<&AnyObject>) {
-            edit::undo(self.ivars().id, true);
+        fn redo(&self, sender: Option<&AnyObject>) {
+            if forms::editing(self.ivars().id) {
+                // SAFETY: as for undo:.
+                let _: () = unsafe { msg_send![super(self), redo: sender] };
+            } else {
+                edit::undo(self.ivars().id, true);
+            }
         }
 
         #[unsafe(method(validateMenuItem:))]
@@ -568,7 +585,7 @@ define_class!(
 
 fn window_validate(window: &DocumentWindow, item: &NSMenuItem) -> bool {
     let action = item.action();
-    if action == Some(sel!(undo:)) || action == Some(sel!(redo:)) {
+    if (action == Some(sel!(undo:)) || action == Some(sel!(redo:))) && !forms::editing(window.ivars().id) {
         return edit::can_undo(window.ivars().id, action == Some(sel!(redo:)));
     }
     // Everything else as NSWindow decides it, through whichever check it has.
@@ -616,6 +633,7 @@ define_class!(
         fn window_should_close(&self, _sender: &NSWindow) -> bool {
             // A comment being written is kept first, so it counts as a change.
             comments::close_editor(self.ivars().id);
+            forms::finish(self.ivars().id, true);
             should_close(self.ivars().id)
         }
 
@@ -626,14 +644,19 @@ define_class!(
     }
 
     unsafe impl NSControlTextEditingDelegate for WindowDelegate {
-        /// The find field: Escape closes the bar (instead of only emptying the field).
+        /// The find field: Escape closes the bar (instead of only emptying the field). A form field
+        /// being typed in has Return, Tab and Escape first.
         #[unsafe(method(control:textView:doCommandBySelector:))]
-        fn text_command(&self, _control: &NSControl, _text_view: &AnyObject, command: Sel) -> bool {
-            let escape = command == sel!(cancelOperation:);
-            if escape {
-                find::hide(self.ivars().id);
+        fn text_command(&self, control: &NSControl, text_view: &AnyObject, command: Sel) -> bool {
+            text_command(self.ivars().id, control, text_view, command)
+        }
+
+        /// A form field stopped being typed in (`forms.rs`): what was typed is kept.
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_did_end(&self, notification: &NSNotification) {
+            if let Some(control) = notification.object() {
+                forms::ended(self.ivars().id, &control);
             }
-            escape
         }
     }
 
@@ -750,6 +773,14 @@ define_class!(
         }
 
         /// Edit > Delete: the chosen comment.
+        /// A choice in a form's dropdown menu (`forms.rs`).
+        #[unsafe(method(formChoice:))]
+        fn form_choice(&self, sender: Option<&AnyObject>) {
+            if let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) {
+                forms::chose(self.ivars().id, item.tag());
+            }
+        }
+
         #[unsafe(method(delete:))]
         fn delete(&self, _sender: Option<&AnyObject>) {
             comments::delete(self.ivars().id);
@@ -787,11 +818,13 @@ define_class!(
 
         #[unsafe(method(saveDocument:))]
         fn save_document(&self, _sender: Option<&AnyObject>) {
+            forms::finish(self.ivars().id, true);
             edit::save(self.ivars().id, AfterSave::Nothing);
         }
 
         #[unsafe(method(saveDocumentAs:))]
         fn save_document_as(&self, _sender: Option<&AnyObject>) {
+            forms::finish(self.ivars().id, true);
             edit::save_as(self.ivars().id);
         }
 
@@ -870,6 +903,17 @@ define_class!(
         }
     }
 );
+
+fn text_command(id: usize, control: &NSControl, text_view: &AnyObject, command: Sel) -> bool {
+    if forms::command(id, control, text_view, command) {
+        return true;
+    }
+    let escape = command == sel!(cancelOperation:);
+    if escape {
+        find::hide(id);
+    }
+    escape
+}
 
 fn validate(id: usize, item: &NSMenuItem) -> bool {
     let action = item.action();
@@ -1023,6 +1067,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         restore,
         selection: Selection::default(),
         comments: Comments::default(),
+        forms: Forms::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1130,6 +1175,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             relayout(d, None);
             sidebar::relayout(d);
             comments::opened(d);
+            forms::opened(d);
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
                 if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
@@ -1169,6 +1215,7 @@ fn handle(d: &mut Document, event: Event) -> After {
         Event::Selection { page, seq, selection } => edit::selected(d, page, seq, selection),
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
+        Event::Fields { list, .. } => forms::listed(d, list),
         Event::Saved(path) => {
             if path != d.path {
                 // Save As: the window now shows the new file.
