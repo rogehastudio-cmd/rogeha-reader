@@ -8,6 +8,7 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod comments;
 mod document;
 mod edit;
 mod find;
@@ -317,6 +318,7 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Cut", Some(sel!(cut:)), "x", cmd),
             ("Copy", Some(sel!(copy:)), "c", cmd),
             ("Paste", Some(sel!(paste:)), "v", cmd),
+            ("Delete", Some(sel!(delete:)), "", cmd),
             ("Select All", Some(sel!(selectAll:)), "a", cmd),
             ("-", None, "", cmd),
             ("Find…", Some(sel!(showFindBar:)), "f", cmd),
@@ -328,6 +330,7 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Show Sidebar", Some(sel!(toggleSidebar:)), "s", ctrl_cmd),
             ("Thumbnails", Some(sel!(showThumbnails:)), "2", opt_cmd),
             ("Table of Contents", Some(sel!(showContents:)), "3", opt_cmd),
+            ("Comments", Some(sel!(showComments:)), "4", opt_cmd),
             ("-", None, "", cmd),
             ("Actual Size", Some(sel!(zoomToActualSize:)), "0", cmd),
             ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
@@ -341,11 +344,14 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("First Page", Some(sel!(firstPage:)), up, cmd),
             ("Last Page", Some(sel!(lastPage:)), down, cmd),
         ]),
-        // Marks for the selected text, as in Preview's Tools > Annotate. Only PDFs keep them.
+        // Marks for the selected text and notes, as in Preview's Tools > Annotate. Only PDFs keep them.
         ("Tools", vec![
             ("Highlight Text", Some(sel!(highlightText:)), "h", ctrl_cmd),
             ("Underline Text", Some(sel!(underlineText:)), "u", ctrl_cmd),
             ("Strike Through Text", Some(sel!(strikeThroughText:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Add Note", Some(sel!(addNote:)), "n", ctrl_cmd),
+            ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

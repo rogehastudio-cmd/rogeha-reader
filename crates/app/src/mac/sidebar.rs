@@ -1,5 +1,5 @@
-//! The sidebar, as in Preview: page thumbnails (View > Thumbnails, ⌥⌘2) or the document's table of
-//! contents (View > Table of Contents, ⌥⌘3), shown and hidden with View > Show Sidebar (⌃⌘S). It is a
+//! The sidebar, as in Preview: page thumbnails (View > Thumbnails, ⌥⌘2), the document's table of
+//! contents (View > Table of Contents, ⌥⌘3) or its comments (View > Comments, ⌥⌘4, `comments.rs`), shown and hidden with View > Show Sidebar (⌃⌘S). It is a
 //! sidebar item of the window's split view controller, so it has the Mac's sidebar look and collapses the
 //! way sidebars do. A click on a thumbnail or a heading goes to its page; the thumbnail of the page at
 //! the top of the window is marked and kept in view.
@@ -24,6 +24,7 @@ use objc2_core_graphics::{CGContext, CGImage, CGInterpolationQuality};
 use objc2_foundation::{NSDictionary, NSNotificationCenter, NSNumber, NSObject, NSString, NSUserDefaults};
 use rogeha_core::{OutlineItem, RenderKey};
 
+use super::comments::CommentList;
 use super::document::{self, Document, WindowDelegate, with};
 use super::layout::{self, Layout};
 use super::ns;
@@ -33,6 +34,7 @@ use super::ns;
 pub(super) enum Mode {
     Thumbnails,
     Contents,
+    Comments,
 }
 
 /// Thumbnails this far (in pages) outside the sidebar keep their pictures.
@@ -60,6 +62,8 @@ pub(super) struct Sidebar {
     pub(super) images: HashMap<usize, (RenderKey, CFRetained<CGImage>)>,
     contents_scroll: Retained<NSScrollView>,
     pub(super) contents: Retained<NSOutlineView>,
+    pub(super) comments_scroll: Retained<NSScrollView>,
+    pub(super) comments: Retained<CommentList>,
 }
 
 /// Builds the sidebar for window `id`, `height` points tall, collapsed or open as the last window's was.
@@ -115,6 +119,17 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
     contents_scroll.setDocumentView(Some(&contents));
     pane.addSubview(&contents_scroll);
 
+    let comments_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    comments_scroll.setHasVerticalScroller(true);
+    comments_scroll.setAutohidesScrollers(true);
+    comments_scroll.setDrawsBackground(false);
+    comments_scroll.setAutoresizingMask(fill);
+    let comments = CommentList::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: comments_scroll.contentSize() });
+    // As wide as the sidebar; as tall as its comments (`comments::refresh_list`).
+    comments.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    comments_scroll.setDocumentView(Some(&comments));
+    pane.addSubview(&comments_scroll);
+
     let controller = NSViewController::new(mtm);
     controller.setView(&pane);
     let item = NSSplitViewItem::sidebarWithViewController(&controller);
@@ -132,6 +147,8 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
         images: HashMap::new(),
         contents_scroll,
         contents,
+        comments_scroll,
+        comments,
     };
     show_mode(&sidebar);
     sidebar
@@ -140,9 +157,10 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
 fn show_mode(s: &Sidebar) {
     s.thumbs_scroll.setHidden(s.mode != Mode::Thumbnails);
     s.contents_scroll.setHidden(s.mode != Mode::Contents);
+    s.comments_scroll.setHidden(s.mode != Mode::Comments);
 }
 
-/// View > Thumbnails or Table of Contents: opens the sidebar on it.
+/// View > Thumbnails, Table of Contents or Comments: opens the sidebar on it.
 pub(super) fn show(id: usize, mode: Mode) {
     with(id, |d| {
         let s = &mut d.sidebar;
@@ -151,12 +169,13 @@ pub(super) fn show(id: usize, mode: Mode) {
         s.item.setCollapsed(false);
         remember(d);
         relayout(d);
+        super::comments::refresh_list(d);
     });
     reveal_current(id);
 }
 
 /// The user default that keeps the sidebar between launches, as Preview does: "Thumbnails",
-/// "TableOfContents" or "Hidden". Like any user default it can also be given on the command line
+/// "TableOfContents", "Comments" or "Hidden". Like any user default it can also be given on the command line
 /// (`-Sidebar TableOfContents`).
 const SIDEBAR_KEY: &str = "Sidebar";
 
@@ -174,6 +193,7 @@ fn sidebar_from(saved: Option<&str>) -> (bool, Mode) {
     match saved {
         Some("Thumbnails") => (true, Mode::Thumbnails),
         Some("TableOfContents") => (true, Mode::Contents),
+        Some("Comments") => (true, Mode::Comments),
         _ => (false, Mode::Thumbnails),
     }
 }
@@ -183,6 +203,7 @@ fn sidebar_name(open: bool, mode: Mode) -> &'static str {
         (false, _) => "Hidden",
         (true, Mode::Thumbnails) => "Thumbnails",
         (true, Mode::Contents) => "TableOfContents",
+        (true, Mode::Comments) => "Comments",
     }
 }
 
@@ -515,7 +536,7 @@ mod tests {
 
     #[test]
     fn the_saved_sidebar_reads_back_as_it_was_saved() {
-        for (open, mode) in [(true, Mode::Thumbnails), (true, Mode::Contents), (false, Mode::Thumbnails)] {
+        for (open, mode) in [(true, Mode::Thumbnails), (true, Mode::Contents), (true, Mode::Comments), (false, Mode::Thumbnails)] {
             assert_eq!(sidebar_from(Some(sidebar_name(open, mode))), (open, mode));
         }
         assert_eq!(sidebar_from(None), (false, Mode::Thumbnails));
