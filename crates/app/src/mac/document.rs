@@ -21,7 +21,7 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCompositingOperation,
     NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags,
-    NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSRectFill,
+    NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSPopover, NSPopoverDelegate, NSRectFill,
     NSRectFillUsingOperation, NSResponder, NSScreen, NSScrollView, NSSearchFieldDelegate, NSSecureTextField,
     NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
     NSViewController, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
@@ -34,6 +34,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL};
 use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
 
+use super::comments::{self, Comments};
 use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
@@ -81,6 +82,7 @@ pub(super) struct Document {
     /// Where the reader was in this file last time, to go back to once it has opened.
     restore: Option<Place>,
     pub(super) selection: Selection,
+    pub(super) comments: Comments,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -206,6 +208,13 @@ define_class!(
             edit::mouse_down(self.ivars().id, at);
         }
 
+        /// A click (no drag) opens the comment under it, or places a note (Tools > Add Note).
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            edit::mouse_up(self.ivars().id, at);
+        }
+
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
@@ -214,10 +223,11 @@ define_class!(
             edit::mouse_dragged(self.ivars().id, at);
         }
 
-        /// The text cursor over the pages.
+        /// The text cursor over the pages; cross hairs while a note is being placed.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            self.addCursorRect_cursor(self.visibleRect(), &NSCursor::IBeamCursor());
+            let cursor = if comments::note_tool_on(self.ivars().id) { NSCursor::crosshairCursor() } else { NSCursor::IBeamCursor() };
+            self.addCursorRect_cursor(self.visibleRect(), &cursor);
         }
 
         /// Trackpad pinch: zoom around the pointer.
@@ -251,9 +261,17 @@ fn key(view: &PageView, event: &NSEvent) -> bool {
         return false;
     }
     let id = view.ivars().id;
-    // Escape closes the find bar.
+    // Escape stops placing a note, or else closes the find bar.
+    if event.keyCode() == 53 && comments::cancel_note_tool(id) {
+        return true;
+    }
     if event.keyCode() == 53 && with(id, |d| !d.find.bar.isHidden()).unwrap_or(false) {
         find::hide(id);
+        return true;
+    }
+    // Delete (⌫, or ⌦) takes the chosen comment away.
+    if matches!(event.keyCode(), 51 | 117) && comments::can_delete(id) {
+        comments::delete(id);
         return true;
     }
     let screen = (view.visibleRect().size.height - 40.0).max(40.0);
@@ -399,14 +417,14 @@ fn draw(view: &PageView, dirty: CGRect) {
         let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
         Some(
             in_dirty
-                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p), edit::marks(d, p)))
+                .map(|p| (d.layout.pages[p], d.images.get(&p).map(|(_, image)| image.clone()), find::marks(d, p), edit::marks(d, p), comments::outline(d, p)))
                 .collect::<Vec<_>>(),
         )
     })
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, marks, selected) in pages {
+    for (r, image, marks, selected, outline) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -425,6 +443,9 @@ fn draw(view: &PageView, dirty: CGRect) {
             for rect in selected {
                 NSRectFillUsingOperation(rect, NSCompositingOperation::Multiply);
             }
+        }
+        if let Some(rect) = outline {
+            comments::draw_outline(rect);
         }
     }
 }
@@ -593,6 +614,8 @@ define_class!(
         /// A window with unsaved changes asks first; with Save it closes once they are saved.
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _sender: &NSWindow) -> bool {
+            // A comment being written is kept first, so it counts as a change.
+            comments::close_editor(self.ivars().id);
             should_close(self.ivars().id)
         }
 
@@ -615,6 +638,16 @@ define_class!(
     }
 
     unsafe impl NSTextFieldDelegate for WindowDelegate {}
+
+    /// A comment's popover closed: its text goes into the document (`comments.rs`).
+    unsafe impl NSPopoverDelegate for WindowDelegate {
+        #[unsafe(method(popoverDidClose:))]
+        fn popover_did_close(&self, notification: &NSNotification) {
+            if let Some(popover) = notification.object().and_then(|o| o.downcast::<NSPopover>().ok()) {
+                comments::popover_closed(self.ivars().id, &popover);
+            }
+        }
+    }
 
     unsafe impl NSSearchFieldDelegate for WindowDelegate {}
 
@@ -688,6 +721,38 @@ define_class!(
         #[unsafe(method(showContents:))]
         fn show_contents(&self, _sender: Option<&AnyObject>) {
             sidebar::show(self.ivars().id, Mode::Contents);
+        }
+
+        #[unsafe(method(showComments:))]
+        fn show_comments(&self, _sender: Option<&AnyObject>) {
+            sidebar::show(self.ivars().id, Mode::Comments);
+        }
+
+        #[unsafe(method(addNote:))]
+        fn add_note(&self, _sender: Option<&AnyObject>) {
+            comments::toggle_note_tool(self.ivars().id);
+        }
+
+        #[unsafe(method(commentOnSelectedText:))]
+        fn comment_on_selected_text(&self, _sender: Option<&AnyObject>) {
+            comments::comment_on_selection(self.ivars().id);
+        }
+
+        /// The comment popover's Done button (⌘Return).
+        #[unsafe(method(commentDone:))]
+        fn comment_done(&self, _sender: Option<&AnyObject>) {
+            comments::close_editor(self.ivars().id);
+        }
+
+        #[unsafe(method(commentDelete:))]
+        fn comment_delete(&self, _sender: Option<&AnyObject>) {
+            comments::delete(self.ivars().id);
+        }
+
+        /// Edit > Delete: the chosen comment.
+        #[unsafe(method(delete:))]
+        fn delete(&self, _sender: Option<&AnyObject>) {
+            comments::delete(self.ivars().id);
         }
 
         #[unsafe(method(showFindBar:))]
@@ -818,19 +883,28 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(saveDocumentAs:) {
         return edit::is_pdf(id);
     }
-    if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) {
+    if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) || sel == sel!(commentOnSelectedText:) {
         return edit::can_mark(id);
+    }
+    if sel == sel!(addNote:) {
+        item.setState(if comments::note_tool_on(id) { NSControlStateValueOn } else { NSControlStateValueOff });
+        return edit::is_pdf(id);
+    }
+    if sel == sel!(delete:) {
+        return comments::can_delete(id);
     }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
     } else if action == Some(sel!(showContents:)) {
         Mode::Contents
+    } else if action == Some(sel!(showComments:)) {
+        Mode::Comments
     } else {
         return true;
     };
     let current = with(id, |d| !d.sidebar.item.isCollapsed() && d.sidebar.mode == mode).unwrap_or(false);
     item.setState(if current { NSControlStateValueOn } else { NSControlStateValueOff });
-    mode == Mode::Thumbnails || sidebar::has_contents(id)
+    mode != Mode::Contents || sidebar::has_contents(id)
 }
 
 impl WindowDelegate {
@@ -843,6 +917,11 @@ impl WindowDelegate {
 
 thread_local! {
     static DELEGATES: RefCell<HashMap<usize, Retained<WindowDelegate>>> = RefCell::new(HashMap::new());
+}
+
+/// Window `id`'s delegate, which also takes its popovers' buttons.
+pub(super) fn delegate(id: usize) -> Option<Retained<WindowDelegate>> {
+    DELEGATES.with(|d| d.borrow().get(&id).cloned())
 }
 
 /// Opens `path` in a new window, or brings its window to the front when it is open already.
@@ -943,6 +1022,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         search: Search::default(),
         restore,
         selection: Selection::default(),
+        comments: Comments::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1049,6 +1129,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
             relayout(d, None);
             sidebar::relayout(d);
+            comments::opened(d);
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
                 if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
@@ -1086,6 +1167,8 @@ fn handle(d: &mut Document, event: Event) -> After {
         }
         Event::SearchResults { query, hits } => find::results(d, query, hits),
         Event::Selection { page, seq, selection } => edit::selected(d, page, seq, selection),
+        Event::Annotations { list, .. } => comments::listed(d, list),
+        Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
         Event::Saved(path) => {
             if path != d.path {
                 // Save As: the window now shows the new file.

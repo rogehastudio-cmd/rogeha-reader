@@ -18,8 +18,9 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::NSArray;
-use rogeha_core::{COMMENT_PALETTE, MarkupKind, Request, TextSelection};
+use rogeha_core::{MarkupKind, Request, TextSelection};
 
+use super::comments;
 use super::document::{Document, file_name, with};
 use super::layout::Rect;
 use super::ns;
@@ -33,6 +34,8 @@ pub(super) struct Selection {
     anchor: Option<(usize, (f32, f32))>,
     /// Numbers the requests, so only the answer to the latest one is kept.
     seq: u64,
+    /// The mouse moved with its button down since it went down: not a click.
+    dragged: bool,
 }
 
 /// What waits for a save to finish.
@@ -59,15 +62,30 @@ fn page_point(r: Rect, zoom: f64, x: f64, y: f64) -> (f32, f32) {
     (px as f32, py as f32)
 }
 
-/// The mouse went down on the page view: a new selection starts there (a click alone clears it).
+/// The point `at` of the page view on a page, in page points; `None` between pages.
+fn inside_page(d: &Document, at: CGPoint) -> Option<(usize, (f32, f32))> {
+    let inside = d.layout.pages.get(d.layout.page_at(at.y)).is_some_and(|r| at.y >= r.y && at.y <= r.bottom());
+    if inside { on_page(d, at, None) } else { None }
+}
+
+/// The mouse went down on the page view: a new selection starts there (a click alone clears it). While
+/// a note is being placed, nothing is selected.
 pub(super) fn mouse_down(id: usize, at: CGPoint) {
     with(id, |d| {
-        let inside = d.layout.pages.get(d.layout.page_at(at.y)).is_some_and(|r| at.y >= r.y && at.y <= r.bottom());
-        d.selection.anchor = if inside { on_page(d, at, None) } else { None };
+        d.selection.dragged = false;
+        d.selection.anchor = if d.comments.note_tool { None } else { inside_page(d, at) };
         if d.selection.current.take().is_some() {
             d.view.setNeedsDisplay(true);
         }
     });
+}
+
+/// The mouse came up: after a click (no drag) on a page, the comments have it (`comments::clicked`).
+pub(super) fn mouse_up(id: usize, at: CGPoint) {
+    let click = with(id, |d| if d.selection.dragged { None } else { inside_page(d, at) }).flatten();
+    if let Some((page, p)) = click {
+        super::comments::clicked(id, page, p);
+    }
 }
 
 /// The mouse moved with its button down: select the text from where it went down to here, on that page.
@@ -75,6 +93,7 @@ pub(super) fn mouse_dragged(id: usize, at: CGPoint) {
     with(id, |d| {
         let Some((page, a)) = d.selection.anchor else { return };
         let Some((_, b)) = on_page(d, at, Some(page)) else { return };
+        d.selection.dragged = true;
         d.selection.seq += 1;
         d.worker.send(Request::SelectText { page, a, b, seq: d.selection.seq });
     });
@@ -135,22 +154,13 @@ pub(super) fn has_selection(id: usize) -> bool {
     with(id, |d| d.selection.current.is_some()).unwrap_or(false)
 }
 
-/// The name written on comments: the Mac user's full name, as Preview uses.
-fn author() -> String {
-    let name = objc2_foundation::NSFullUserName().to_string();
-    if name.trim().is_empty() { std::env::var("USER").unwrap_or_default() } else { name }
-}
-
-/// Tools > Highlight, Underline, Strike Through: marks the selected text.
+/// Tools > Highlight, Underline, Strike Through: marks the selected text, in this person's colour for
+/// comments in this document (as on Windows).
 pub(super) fn mark(id: usize, kind: MarkupKind) {
     with(id, |d| {
         let Some((page, sel)) = d.selection.current.take() else { return };
-        let color = match kind {
-            MarkupKind::Highlight => COMMENT_PALETTE[0],
-            // Lines in red, as Preview draws them, so they show on black text.
-            MarkupKind::Underline | MarkupKind::StrikeOut => [0xe0, 0x2b, 0x2b],
-        };
-        d.worker.send(Request::AddMarkup { page, kind, quads: sel.quads, author: author(), contents: String::new(), color });
+        let color = comments::color(d);
+        d.worker.send(Request::AddMarkup { page, kind, quads: sel.quads, author: comments::author(), contents: String::new(), color });
         d.view.setNeedsDisplay(true);
     });
 }
