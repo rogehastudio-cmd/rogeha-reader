@@ -12,6 +12,7 @@ mod comments;
 mod document;
 mod edit;
 mod find;
+mod forms;
 mod layout;
 mod places;
 mod sidebar;

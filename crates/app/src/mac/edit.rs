@@ -21,6 +21,7 @@ use objc2_foundation::NSArray;
 use rogeha_core::{MarkupKind, Request, TextSelection};
 
 use super::comments;
+use super::forms;
 use super::document::{Document, file_name, with};
 use super::layout::Rect;
 use super::ns;
@@ -69,22 +70,26 @@ fn inside_page(d: &Document, at: CGPoint) -> Option<(usize, (f32, f32))> {
 }
 
 /// The mouse went down on the page view: a new selection starts there (a click alone clears it). While
-/// a note is being placed, nothing is selected.
+/// a note is being placed, or in a form field, nothing is selected.
 pub(super) fn mouse_down(id: usize, at: CGPoint) {
     with(id, |d| {
         d.selection.dragged = false;
-        d.selection.anchor = if d.comments.note_tool { None } else { inside_page(d, at) };
+        let start = inside_page(d, at).filter(|(page, p)| !forms::over_field(d, *page, *p));
+        d.selection.anchor = if d.comments.note_tool { None } else { start };
         if d.selection.current.take().is_some() {
             d.view.setNeedsDisplay(true);
         }
     });
 }
 
-/// The mouse came up: after a click (no drag) on a page, the comments have it (`comments::clicked`).
+/// The mouse came up: after a click (no drag) on a page, a form field has it (`forms::clicked`), or
+/// else the comments (`comments::clicked`). While a note is being placed, the note has it.
 pub(super) fn mouse_up(id: usize, at: CGPoint) {
-    let click = with(id, |d| if d.selection.dragged { None } else { inside_page(d, at) }).flatten();
-    if let Some((page, p)) = click {
-        super::comments::clicked(id, page, p);
+    let click = with(id, |d| if d.selection.dragged { None } else { inside_page(d, at).map(|c| (c, d.comments.note_tool)) }).flatten();
+    if let Some(((page, p), placing)) = click
+        && (placing || !forms::clicked(id, page, p))
+    {
+        comments::clicked(id, page, p);
     }
 }
 
