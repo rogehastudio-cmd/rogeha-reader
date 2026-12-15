@@ -54,6 +54,24 @@ impl Sig {
         let (rgba, w, h) = render_signature(&self.art, self.aspect, self.ink, width).ok()?;
         document::rgba_image(w, h, &rgba)
     }
+
+    /// Its picture on white paper, for the saved signatures' buttons (ink reads badly on a dark button).
+    fn on_paper(&self, width: usize) -> Option<CFRetained<CGImage>> {
+        let (mut rgba, w, h) = render_signature(&self.art, self.aspect, self.ink, width).ok()?;
+        on_white(&mut rgba);
+        document::rgba_image(w, h, &rgba)
+    }
+}
+
+/// Premultiplied pixels laid over white.
+fn on_white(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let paper = 255 - px[3];
+        for c in &mut px[..3] {
+            *c = c.saturating_add(paper);
+        }
+        px[3] = 255;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -309,7 +327,7 @@ fn build_sheet(mtm: MainThreadMarker, id: usize, delegate: &document::WindowDele
             let use_it = button("", sel!(signUseSaved:));
             use_it.setTag(i as isize);
             use_it.setBezelStyle(objc2_app_kit::NSBezelStyle::SmallSquare);
-            if let Some(image) = sig.image(360) {
+            if let Some(image) = sig.on_paper(360) {
                 let picture = NSImage::initWithCGImage_size(NSImage::alloc(), &image, CGSize { width: w - 8.0, height: 36.0 });
                 use_it.setImage(Some(&picture));
                 use_it.setImageScaling(NSImageScaling::ScaleProportionallyDown);
@@ -453,6 +471,10 @@ pub(super) fn choose_picture(id: usize) {
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
     panel.setMessage(Some(&ns("Choose a picture of your signature on white paper")));
+    // Starts in the document's folder.
+    if let Some(folder) = with(id, |d| d.path.parent().map(|p| p.to_path_buf())).flatten() {
+        panel.setDirectoryURL(Some(&objc2_foundation::NSURL::fileURLWithPath(&ns(&folder.to_string_lossy()))));
+    }
     let types: Vec<Retained<NSString>> = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "heic"].iter().map(|e| ns(e)).collect();
     #[allow(deprecated)]
     panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
@@ -959,6 +981,13 @@ mod tests {
         let (a, b) = (strokes[0][0], strokes[0][1]);
         assert!(a.0 > 0.0 && a.0 < 0.05 && b.0 > 0.95 && b.0 < 1.0, "{a:?} {b:?}");
         assert!((sig.aspect - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn saved_signatures_are_shown_on_white() {
+        let mut px = vec![0, 0, 0, 0, 20, 40, 60, 255, 10, 10, 10, 128];
+        on_white(&mut px);
+        assert_eq!(px, vec![255, 255, 255, 255, 20, 40, 60, 255, 137, 137, 137, 255]);
     }
 
     #[test]
