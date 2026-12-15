@@ -23,7 +23,7 @@ use objc2_app_kit::{
     NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags,
     NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSPopover, NSPopoverDelegate, NSRectFill,
     NSRectFillUsingOperation, NSResponder, NSScreen, NSScrollView, NSSearchFieldDelegate, NSSecureTextField,
-    NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
+    NSButton, NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
     NSViewController, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
@@ -36,6 +36,7 @@ use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Req
 
 use super::comments::{self, Comments};
 use super::forms::{self, Forms};
+use super::sign::{self, Signing};
 use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
@@ -85,6 +86,7 @@ pub(super) struct Document {
     pub(super) selection: Selection,
     pub(super) comments: Comments,
     pub(super) forms: Forms,
+    pub(super) signing: Signing,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -207,14 +209,19 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            edit::mouse_down(self.ivars().id, at);
+            // A signature being placed (`sign.rs`) has the mouse first.
+            if !sign::mouse_down(self.ivars().id, at) {
+                edit::mouse_down(self.ivars().id, at);
+            }
         }
 
         /// A click (no drag) opens the comment under it, or places a note (Tools > Add Note).
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            edit::mouse_up(self.ivars().id, at);
+            if !sign::mouse_up(self.ivars().id) {
+                edit::mouse_up(self.ivars().id, at);
+            }
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -222,13 +229,16 @@ define_class!(
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
             // Scroll when the drag leaves the window.
             self.autoscroll(event);
-            edit::mouse_dragged(self.ivars().id, at);
+            if !sign::mouse_dragged(self.ivars().id, at) {
+                edit::mouse_dragged(self.ivars().id, at);
+            }
         }
 
         /// The text cursor over the pages; cross hairs while a note is being placed.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            let cursor = if comments::note_tool_on(self.ivars().id) { NSCursor::crosshairCursor() } else { NSCursor::IBeamCursor() };
+            let id = self.ivars().id;
+            let cursor = if comments::note_tool_on(id) || sign::placing(id) { NSCursor::crosshairCursor() } else { NSCursor::IBeamCursor() };
             self.addCursorRect_cursor(self.visibleRect(), &cursor);
         }
 
@@ -263,6 +273,13 @@ fn key(view: &PageView, event: &NSEvent) -> bool {
         return false;
     }
     let id = view.ivars().id;
+    // A signature being placed: Return applies it, Escape drops it.
+    if sign::placing(id) && matches!(event.keyCode(), 36 | 76) {
+        return sign::apply(id);
+    }
+    if event.keyCode() == 53 && sign::cancel_placing(id) {
+        return true;
+    }
     // Escape stops placing a note, or else closes the find bar.
     if event.keyCode() == 53 && comments::cancel_note_tool(id) {
         return true;
@@ -389,6 +406,7 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
         }
     }
     forms::relayout(d);
+    sign::relayout(d);
     d.view.setNeedsDisplay(true);
     show_page_number(d);
 }
@@ -422,7 +440,7 @@ fn draw(view: &PageView, dirty: CGRect) {
             in_dirty
                 .map(|p| {
                     let image = d.images.get(&p).map(|(_, image)| image.clone());
-                    (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p))
+                    (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p), sign::preview(d, p))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -430,7 +448,7 @@ fn draw(view: &PageView, dirty: CGRect) {
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, fields, marks, selected, outline) in pages {
+    for (r, image, fields, marks, selected, outline, signature) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -453,6 +471,9 @@ fn draw(view: &PageView, dirty: CGRect) {
         }
         if let Some(rect) = outline {
             comments::draw_outline(rect);
+        }
+        if let Some((image, rect)) = signature {
+            sign::draw_preview(image.as_deref(), rect);
         }
     }
 }
@@ -505,8 +526,21 @@ fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
     })
 }
 
+/// A `w` × `h` picture with transparency (premultiplied red, green, blue, alpha), as a Core Graphics
+/// image.
+pub(super) fn rgba_image(w: usize, h: usize, rgba: &[u8]) -> Option<CFRetained<CGImage>> {
+    if rgba.len() < w * h * 4 {
+        return None;
+    }
+    image(w, h, CGImageAlphaInfo::PremultipliedLast.0, |out| out.copy_from_slice(&rgba[..w * h * 4]))
+}
+
 /// A `w` × `h` image whose pixels `fill` writes, four bytes each: red, green, blue and one unused.
 fn bitmap(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained<CGImage>> {
+    image(w, h, CGImageAlphaInfo::NoneSkipLast.0, fill)
+}
+
+fn image(w: usize, h: usize, info: u32, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained<CGImage>> {
     if w == 0 || h == 0 {
         return None;
     }
@@ -514,7 +548,6 @@ fn bitmap(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained
     // written only within those bounds before the image is made from it.
     unsafe {
         let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
-        let info = CGImageAlphaInfo::NoneSkipLast.0;
         let context = CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, w * 4, space.as_deref(), info)?;
         let data = CGBitmapContextGetData(Some(&context)) as *mut u8;
         if data.is_null() {
@@ -526,7 +559,7 @@ fn bitmap(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained
 }
 
 /// "Page 3 of 12" in the window's subtitle, for the page at the top of the window.
-fn show_page_number(d: &mut Document) {
+pub(super) fn show_page_number(d: &mut Document) {
     let count = d.layout.pages.len();
     let page = (count > 0).then(|| top_page(d));
     if page == d.shown {
@@ -634,11 +667,13 @@ define_class!(
             // A comment being written is kept first, so it counts as a change.
             comments::close_editor(self.ivars().id);
             forms::finish(self.ivars().id, true);
+            sign::cancel_placing(self.ivars().id);
             should_close(self.ivars().id)
         }
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
+            sign::closing(self.ivars().id);
             closed(self.ivars().id);
         }
     }
@@ -649,6 +684,14 @@ define_class!(
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn text_command(&self, control: &NSControl, text_view: &AnyObject, command: Sel) -> bool {
             text_command(self.ivars().id, control, text_view, command)
+        }
+
+        /// The name typed into the Sign sheet changed (`sign.rs`).
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_did_change(&self, notification: &NSNotification) {
+            if let Some(control) = notification.object() {
+                sign::text_changed(self.ivars().id, &control);
+            }
         }
 
         /// A form field stopped being typed in (`forms.rs`): what was typed is kept.
@@ -773,6 +816,77 @@ define_class!(
         }
 
         /// Edit > Delete: the chosen comment.
+        /// Tools > Sign…, and the Sign sheet's controls (`sign.rs`).
+        #[unsafe(method(showSignSheet:))]
+        fn show_sign_sheet(&self, _sender: Option<&AnyObject>) {
+            sign::show_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(signMode:))]
+        fn sign_mode(&self, sender: Option<&AnyObject>) {
+            if let Some(control) = sender.and_then(|s| s.downcast_ref::<NSSegmentedControl>()) {
+                sign::mode_changed(self.ivars().id, control);
+            }
+        }
+
+        #[unsafe(method(signInk:))]
+        fn sign_ink(&self, _sender: Option<&AnyObject>) {
+            sign::ink_changed(self.ivars().id);
+        }
+
+        #[unsafe(method(signClear:))]
+        fn sign_clear(&self, _sender: Option<&AnyObject>) {
+            sign::clear(self.ivars().id);
+        }
+
+        #[unsafe(method(signChoosePicture:))]
+        fn sign_choose_picture(&self, _sender: Option<&AnyObject>) {
+            sign::choose_picture(self.ivars().id);
+        }
+
+        #[unsafe(method(signPaper:))]
+        fn sign_paper(&self, _sender: Option<&AnyObject>) {
+            sign::paper_changed(self.ivars().id);
+        }
+
+        /// The checkbox keeps its own state, read when the signature is placed.
+        #[unsafe(method(signRemember:))]
+        fn sign_remember(&self, _sender: Option<&AnyObject>) {}
+
+        #[unsafe(method(signPlace:))]
+        fn sign_place(&self, _sender: Option<&AnyObject>) {
+            sign::place(self.ivars().id);
+        }
+
+        #[unsafe(method(signCancel:))]
+        fn sign_cancel(&self, _sender: Option<&AnyObject>) {
+            sign::close_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(signUseSaved:))]
+        fn sign_use_saved(&self, sender: Option<&AnyObject>) {
+            if let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                sign::use_saved(self.ivars().id, button.tag());
+            }
+        }
+
+        #[unsafe(method(signRemoveSaved:))]
+        fn sign_remove_saved(&self, sender: Option<&AnyObject>) {
+            if let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                sign::remove_saved(self.ivars().id, button.tag());
+            }
+        }
+
+        #[unsafe(method(signApply:))]
+        fn sign_apply(&self, _sender: Option<&AnyObject>) {
+            sign::apply(self.ivars().id);
+        }
+
+        #[unsafe(method(signCancelPlacing:))]
+        fn sign_cancel_placing(&self, _sender: Option<&AnyObject>) {
+            sign::cancel_placing(self.ivars().id);
+        }
+
         /// A choice in a form's dropdown menu (`forms.rs`).
         #[unsafe(method(formChoice:))]
         fn form_choice(&self, sender: Option<&AnyObject>) {
@@ -930,6 +1044,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) || sel == sel!(commentOnSelectedText:) {
         return edit::can_mark(id);
     }
+    if sel == sel!(showSignSheet:) {
+        return sign::can_sign(id);
+    }
     if sel == sel!(addNote:) {
         item.setState(if comments::note_tool_on(id) { NSControlStateValueOn } else { NSControlStateValueOff });
         return edit::is_pdf(id);
@@ -1068,6 +1185,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         selection: Selection::default(),
         comments: Comments::default(),
         forms: Forms::default(),
+        signing: Signing::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));

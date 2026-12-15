@@ -16,6 +16,7 @@ mod forms;
 mod layout;
 mod places;
 mod sidebar;
+mod sign;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -353,6 +354,8 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("Add Note", Some(sel!(addNote:)), "n", ctrl_cmd),
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

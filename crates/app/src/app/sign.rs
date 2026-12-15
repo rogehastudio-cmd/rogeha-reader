@@ -250,6 +250,32 @@ fn store_saved(saved: &[Ready]) -> Result<(), String> {
     Ok(())
 }
 
+/// A saved signature as the macOS app uses it: what it looks like, its shape and its ink.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) type SavedSignature = (SignatureArt, f32, [u8; 3]);
+
+fn plain(list: Vec<Ready>) -> Vec<SavedSignature> {
+    list.into_iter().map(|s| (s.art, s.aspect, s.ink)).collect()
+}
+
+/// The saved signatures, newest first (shared with the macOS app, which keeps them in the same file).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn saved_signatures() -> Vec<SavedSignature> {
+    plain(load_saved())
+}
+
+/// Remembers a signature first among the saved ones (for the macOS app).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn remember_saved_signature((art, aspect, ink): SavedSignature) -> Result<Vec<SavedSignature>, String> {
+    remember_signature(Ready { art, aspect, ink, preview: None }).map(plain)
+}
+
+/// Forgets a saved signature (for the macOS app).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn forget_saved_signature(art: &SignatureArt) -> Result<Vec<SavedSignature>, String> {
+    forget_signature(art).map(plain)
+}
+
 /// FNV-1a: a short name for a picture's bytes.
 fn fingerprint(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))

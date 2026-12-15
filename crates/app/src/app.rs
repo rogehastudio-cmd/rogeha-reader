@@ -31,6 +31,8 @@ mod recovery;
 mod redact;
 mod session;
 mod sign;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use sign::{SavedSignature, forget_saved_signature, remember_saved_signature, saved_signatures};
 mod stopper;
 
 /// PDF points (1/72") to screen pixels at 100% zoom (96 dpi).
