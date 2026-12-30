@@ -14,6 +14,7 @@ mod edit;
 mod find;
 mod forms;
 mod layout;
+mod pages;
 mod places;
 mod sidebar;
 mod sign;
@@ -356,6 +357,13 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Rotate Left", Some(sel!(rotatePagesLeft:)), "l", cmd),
+            ("Rotate Right", Some(sel!(rotatePagesRight:)), "r", cmd),
+            ("Move Page Up", Some(sel!(movePagesUp:)), "[", opt_cmd),
+            ("Move Page Down", Some(sel!(movePagesDown:)), "]", opt_cmd),
+            ("Delete Page\u{2026}", Some(sel!(deletePages:)), "", cmd),
+            ("Insert Pages from File\u{2026}", Some(sel!(insertPdfs:)), "", cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

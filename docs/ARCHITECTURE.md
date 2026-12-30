@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.100 (15 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.102 (30 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -292,6 +292,13 @@ feature until the Mac app has them.
   handle, kept inside the page. A small panel under it has Apply Signature (Return) and Cancel
   (Escape); Apply stamps it with `Request::StampSignature`, so it is one step in Undo. This is a
   picture of a signature, not a digital signature with a certificate; the sheet says so.
+- `mac/pages.rs`: page operations and combining PDFs. In the thumbnails sidebar (`mac/sidebar.rs`), a
+  click selects a page and goes to it, ⌘-click toggles a page in the selection, ⇧-click selects a range,
+  ⌘A selects all pages, and dragging thumbnails reorders them with an accent insertion bar (`Request::Reorder`).
+  The Tools menu adds Rotate Left (⌘L), Rotate Right (⌘R), Move Page Up (⌥⌘[), Move Page Down (⌥⌘]),
+  Delete Page… (also ⌫ / Edit > Delete when thumbnails have focus, with confirmation) and Insert Pages
+  from File… (`Request::InsertPdfs`, inserting after the last selected page or at the end). Every change
+  goes through the document thread so it is one Undo step.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -536,7 +543,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, page operations (rotate, reorder, delete, insert PDFs), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not
