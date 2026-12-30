@@ -10,14 +10,18 @@
 
 mod comments;
 mod document;
+mod dsign;
 mod edit;
 mod find;
 mod forms;
 mod layout;
+mod pages;
 mod places;
 mod print;
+mod redact;
 mod sidebar;
 mod sign;
+mod tools;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -359,6 +363,19 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("Sign with Certificate\u{2026}", Some(sel!(showCertSignSheet:)), "", cmd),
+            ("Signatures\u{2026}", Some(sel!(showSignaturesSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Rotate Left", Some(sel!(rotatePagesLeft:)), "l", cmd),
+            ("Rotate Right", Some(sel!(rotatePagesRight:)), "r", cmd),
+            ("Move Page Up", Some(sel!(movePagesUp:)), "[", opt_cmd),
+            ("Move Page Down", Some(sel!(movePagesDown:)), "]", opt_cmd),
+            ("Delete Page\u{2026}", Some(sel!(deletePages:)), "", cmd),
+            ("Insert Pages from File\u{2026}", Some(sel!(insertPdfs:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Black Out (Redact)\u{2026}", Some(sel!(showRedactPanel:)), "", cmd),
+            ("Compress PDF\u{2026}", Some(sel!(showCompressSheet:)), "", cmd),
+            ("Recognize Text (OCR)\u{2026}", Some(sel!(showOcrSheet:)), "", cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),
