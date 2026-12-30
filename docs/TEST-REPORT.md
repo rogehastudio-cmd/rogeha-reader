@@ -6,10 +6,10 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.101 (commit `e9a2120`, plus changes not yet committed) |
+| Version tested | 1.1.102 (commit `efd24ed`, plus changes not yet committed) |
 | Date | 30 December 2026 |
 | Command | `cargo test --release` |
-| Result | **All 116 automated tests passed** |
+| Result | **All 138 automated tests passed** |
 
 The version above is the build the tests ran on. Committing this report adds one to the build number.
 
@@ -22,8 +22,8 @@ The version above is the build the tests ran on. Committing this report adds one
 | tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783) | 1 | 1 | 0 |
 | tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| unittests src/main.rs (target/release/build/rogeha-reader/cdd719a7059f7d81/out/rogeha_reader-cdd719a7059f7d81) | 70 | 70 | 0 |
-| **All** | **116** | **116** | **0** |
+| unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2) | 92 | 92 | 0 |
+| **All** | **138** | **138** | **0** |
 
 ### unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b)
 
@@ -106,7 +106,7 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The strongest setting reduces pictures the others leave | passed |
 | Trimming fonts leaves every page looking the same | passed |
 
-### unittests src/main.rs (target/release/build/rogeha-reader/cdd719a7059f7d81/out/rogeha_reader-cdd719a7059f7d81)
+### unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2)
 
 .
 
@@ -148,6 +148,11 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | A long comment is cut to one short paragraph | passed |
 | The list has a row per comment | passed |
 | Paging stops at the first and last page | passed |
+| Card lines explain added content and details | passed |
+| Create certificate requires name and matching passwords | passed |
+| Default signed name appends signed suffix | passed |
+| Subtitle combines page number and signature state | passed |
+| Two intact signatures count as signed when the latest covers the file | passed |
 | A point on a zoomed page is found in page points and kept on the page | passed |
 | Only the dont save button throws changes away | passed |
 | A place found is marked where it is on the zoomed page | passed |
@@ -165,10 +170,23 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The page at a height and the pages in a band | passed |
 | Thumbnails fit the sidebar and leave room for page numbers | passed |
 | Zoom steps go to the next round value | passed |
+| Click select supports plain command and shift | passed |
+| Delete description uses singular and plural | passed |
+| Drop target splits each thumbnail at its middle | passed |
+| Reorder helpers compute new positions and detect noops | passed |
+| Target pages uses selection or falls back to current page | passed |
 | A file reached through a link is the same file | passed |
 | A place reads back as written | passed |
 | Places the egui window wrote are read | passed |
 | The latest place goes to the top once | passed |
+| Fit page centers portrait and rotates landscape on portrait paper | passed |
+| Page rect stacks sheets vertically | passed |
+| Render scale caps huge pages to pixel budget | passed |
+| Count summary describes boxes and terms | passed |
+| Hit area expands quad by one point | passed |
+| Ordered and contains handle any drag direction | passed |
+| Redacted name adds suffix | passed |
+| Report message warns loudly when marked text remains | passed |
 | A list that starts deep still has its top | passed |
 | Headings nest under the last heading one level up | passed |
 | The saved sidebar reads back as it was saved | passed |
@@ -180,6 +198,10 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | Resizing keeps the shape and the page | passed |
 | Saved signatures are shown on white | passed |
 | Recent files of the same name show their folders | passed |
+| Compress summary reports savings and cancellation | passed |
+| Ocr done summary reports pages and words | passed |
+| Ocr language spec joins selected codes | passed |
+| Suggested names keep the stem | passed |
 | Blending keeps white white and hits the endpoints | passed |
 | Appkit defaults on the command line are not files | passed |
 
@@ -268,6 +290,10 @@ each line says which build it was done on.
 | The Mac app, step 6d, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; the one-page test form opened with `open -a`; driven by hand through computer use in the background | 1.1.97 | No warnings; all tests pass. Tools > Sign… showed the sheet with Draw, Type and Picture. Type "A. Lovelace" previewed in the signature typeface; Place on Page, a click on the page, a drag moved it and the corner handle resized it, kept inside the page. Found: the Apply Signature and Cancel buttons under the signature were in the accessibility tree but not drawn; from 1.1.98 they sit on a small panel of their own |
 | The Mac app, step 6d, the buttons fix | The same, on 1.1.98 | 1.1.98 | No warnings. The panel with Apply Signature and Cancel showed under the signature; Escape cancelled placing. Typed in black ink, placed and applied with Return; Edit > Undo took it away and Redo brought it back; File > Save. The saved file (3693 bytes, one incremental save) drawn to a picture shows "A. Lovelace" where it was put. The sheet then listed the two remembered signatures, newest first; one used from the list, one removed with Remove. Found: the saved signatures were blue ink on a dark button, hard to see, and Choose Picture… opened in the Documents folder; from 1.1.99 they are on white and the panel starts in the document's folder. Nothing from the reader in the system log |
 | The Mac app, step 6d, picture mode | The same, on 1.1.99 | 1.1.99 | No warnings; all 112 tests pass (66 in the reader). The saved signature showed on white. Picture: Choose Picture… opened in the document's folder with only pictures choosable; a picture of a page was taken, its paper removed, placed and applied, without being remembered |
+| The Mac app, step 6e (digital signatures and verification) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/dsign.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 117 tests pass (71 in the reader, including 5 new Mac digital-signature unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, page operations and combining PDFs | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/pages.rs` or `mac/sidebar.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 117 tests pass (71 in the reader, including 5 new Mac page-operations unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, document tools (Black out, Compress PDF, OCR) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 121 tests pass (75 in the reader, including 9 new Mac tests for redact, compress and OCR); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, native printing (`File > Print…`, ⌘P) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/print.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 115 tests pass (69 in the reader, including 3 new Mac printing unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, AI Assistant (`Tools > Assistant`, ⌥⌘A) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/assistant.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 116 tests pass (70 in the reader, including 4 new Mac assistant unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 
 ## Measurements
@@ -301,16 +327,22 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - "Make default viewer" from the Store package.
 - macOS: the Mac app (1.1.102) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
   recent files with their places, opens documents as tabs, selects text, marks it, has notes and comments
-  with their list, fills in forms, signs by hand, has the AI Assistant (`⌥⌘A`) talking to `rogeha-agent`,
-  undoes and saves. Digital signatures, page operations, document tools and printing are in open PRs #33–#36.
-  Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
+  with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, organises pages (rotate, reorder, delete, insert PDFs), has Black out (redact), Compress PDF and Recognize Text (OCR), prints through macOS's native Print sheet (`⌘P`), has the AI Assistant (`⌥⌘A`) talking to `rogeha-agent`, undoes
+  and saves. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
   Find with its marks on the pages, Copy (the computer-use tools leave the pasteboard alone), Save As…,
   Don't Save in the closing sheet, quitting with unsaved changes, Escape and ⌫ for comments, and the
   comments list with VoiceOver (it is drawn, not a table, so VoiceOver does not read it yet). For forms:
   a password field, a list box, ⇧Tab, Undo while typing in a field, a field typed in while the zoom
   changes, and forms with VoiceOver. For signing: drawing on the pad (the computer-use tools cannot drag
   inside a sheet), a signature on the second of two pages, and the sheet with VoiceOver (from 1.1.100 the saved
-  signatures' picture buttons carry names for it, "Saved signature 1" and so on). For the assistant:
+  signatures' picture buttons carry names for it, "Saved signature 1" and so on). For digital signatures:
+  the Signatures sheet, Sign with Certificate sheet, creating a self-signed `.p12`, and the signed-document
+  save warning on screen. For page operations:
+  dragging thumbnails to reorder, ⌘/⇧-click multi-select, Rotate Left/Right, Move Page Up/Down, Delete Page,
+  and Insert Pages from File on screen. For Black out, Compress PDF
+  and OCR: dragging/removing redaction boxes, Mark everywhere, compressing a scan with Cancel, and downloading
+  OCR language data + recognizing a scan on screen. For printing: opening
+  the macOS Print sheet, Save as PDF, and printing on a physical printer. For the assistant:
   opening the panel, saving an API key in Keychain, streaming a live reply, and answering a tool approval alert
   on screen. Linux builds
   and passes the tests (1.1.65) but has no app of its own.

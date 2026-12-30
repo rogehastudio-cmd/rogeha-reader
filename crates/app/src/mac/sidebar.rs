@@ -15,9 +15,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSFrameRect, NSGraphicsContext, NSOutlineView, NSRectFill, NSResponder, NSScrollView, NSSplitViewItem, NSStringDrawing, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableViewStyle, NSView, NSViewController, NSViewFrameDidChangeNotification,
+    NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSFrameRect, NSGraphicsContext, NSOutlineView, NSRectFill, NSResponder, NSScrollView,
+    NSSplitViewItem, NSStringDrawing, NSTableColumn, NSTableColumnResizingOptions, NSTableViewStyle, NSView,
+    NSViewController, NSViewFrameDidChangeNotification,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGImage, CGInterpolationQuality};
@@ -28,6 +29,7 @@ use super::comments::CommentList;
 use super::document::{self, Document, WindowDelegate, with};
 use super::layout::{self, Layout};
 use super::ns;
+use super::pages;
 
 /// What the sidebar shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -290,6 +292,22 @@ define_class!(
             true
         }
 
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let id = self.ivars().id;
+            if matches!(event.keyCode(), 51 | 117) && pages::can_delete(id) {
+                pages::delete(id);
+                return;
+            }
+            // SAFETY: NSResponder implements keyDown:.
+            let _: () = unsafe { msg_send![super(self), keyDown: event] };
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: CGRect) {
             draw(self, dirty);
@@ -302,17 +320,87 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+            }
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
             let id = self.ivars().id;
-            let page = with(id, |d| {
+            with(id, |d| {
                 let l = &d.sidebar.layout;
                 let page = l.page_at(at.y);
-                let r = l.pages.get(page)?;
-                (at.y >= r.y - layout::THUMB_PAD / 2.0 && at.y <= r.bottom() + l.gap).then_some(page)
+                let hit = l
+                    .pages
+                    .get(page)
+                    .filter(|r| at.y >= r.y - layout::THUMB_PAD / 2.0 && at.y <= r.bottom() + l.gap)
+                    .map(|_| page);
+                d.pages.pressed = hit.map(|p| (p, at.y));
+                d.pages.dragging = false;
+                d.pages.drop_before = None;
+            });
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.autoscroll(event);
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            let id = self.ivars().id;
+            with(id, |d| {
+                if !d.info.as_ref().is_some_and(|i| i.is_pdf) {
+                    return;
+                }
+                let Some((page, start_y)) = d.pages.pressed else { return };
+                if !d.pages.dragging {
+                    if (at.y - start_y).abs() < 4.0 {
+                        return;
+                    }
+                    d.pages.dragging = true;
+                    if !d.pages.selected.contains(&page) {
+                        d.pages.selected.clear();
+                        d.pages.selected.insert(page);
+                        d.pages.anchor = Some(page);
+                    }
+                }
+                d.pages.drop_before = pages::drop_target(&d.sidebar.layout.pages, d.sidebar.layout.gap, at.y);
+                d.sidebar.thumbs.setNeedsDisplay(true);
+            });
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let id = self.ivars().id;
+            let flags = event.modifierFlags();
+            let cmd = flags.contains(NSEventModifierFlags::Command);
+            let shift = flags.contains(NSEventModifierFlags::Shift);
+            enum Action {
+                None,
+                Go(usize),
+                Reorder(Vec<usize>, usize),
+            }
+            let action = with(id, |d| {
+                let pressed = d.pages.pressed.take();
+                let was_dragging = std::mem::take(&mut d.pages.dragging);
+                let drop_before = d.pages.drop_before.take();
+                d.sidebar.thumbs.setNeedsDisplay(true);
+                if was_dragging {
+                    if let Some(before) = drop_before {
+                        let list: Vec<usize> = d.pages.selected.iter().copied().collect();
+                        return Action::Reorder(list, before);
+                    }
+                    return Action::None;
+                }
+                if let Some((page, _)) = pressed {
+                    pages::click_select(&mut d.pages.selected, &mut d.pages.anchor, d.shown, page, cmd, shift);
+                    if !cmd && !shift {
+                        return Action::Go(page);
+                    }
+                }
+                Action::None
             })
-            .flatten();
-            if let Some(page) = page {
-                document::go_to_page(id, page);
+            .unwrap_or(Action::None);
+            match action {
+                Action::Go(page) => document::go_to_page(id, page),
+                Action::Reorder(list, before) => pages::reorder(id, list, before),
+                Action::None => {}
             }
         }
     }
@@ -344,20 +432,35 @@ fn draw(view: &ThumbView, dirty: CGRect) {
         let keep = in_view.start.saturating_sub(KEEP_AROUND)..in_view.end + KEEP_AROUND;
         s.images.retain(|page, _| keep.contains(page));
         let in_dirty = s.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
-        let list = in_dirty.map(|p| (p, s.layout.pages[p], s.images.get(&p).map(|(_, image)| image.clone()))).collect::<Vec<_>>();
+        let list = in_dirty
+            .map(|p| {
+                let selected = if d.pages.selected.is_empty() {
+                    d.shown == Some(p)
+                } else {
+                    d.pages.selected.contains(&p)
+                };
+                (p, s.layout.pages[p], s.images.get(&p).map(|(_, image)| image.clone()), selected)
+            })
+            .collect::<Vec<_>>();
+        let drop_line = d
+            .pages
+            .dragging
+            .then_some(d.pages.drop_before)
+            .flatten()
+            .and_then(|before| pages::drop_line_y(&s.layout.pages, s.layout.gap, before))
+            .map(|y| (y, s.layout.width));
         d.thumbs_wanted = wanted;
         document::send_wanted(d);
-        Some((list, d.shown, d.window.isKeyWindow()))
+        Some((list, d.window.isKeyWindow(), drop_line))
     })
     .flatten();
-    let Some((thumbs, current, key_window)) = thumbs else { return };
+    let Some((thumbs, key_window, drop_line)) = thumbs else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
     let font = NSFont::monospacedDigitSystemFontOfSize_weight(11.0, 0.0);
-    for (page, r, image) in thumbs {
+    for (page, r, image, current) in thumbs {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
-        let current = current == Some(page);
         if current {
-            // The page at the top of the window: a rounded mark behind it and its number, as in Preview.
+            // The page at the top of the window (or selected thumbnails): a rounded mark behind it and its number, as in Preview.
             let mark = CGRect {
                 origin: CGPoint { x: r.x - 6.0, y: r.y - 6.0 },
                 size: CGSize { width: r.w + 12.0, height: r.h + layout::THUMB_GAP - 2.0 },
@@ -385,6 +488,24 @@ fn draw(view: &ThumbView, dirty: CGRect) {
         let colour = if current && key_window { NSColor::alternateSelectedControlTextColor() } else { NSColor::secondaryLabelColor() };
         label(&format!("{}", page + 1), &font, &colour, r.x + r.w / 2.0, r.bottom() + 5.0);
     }
+    if let Some((y, width)) = drop_line {
+        NSColor::controlAccentColor().set();
+        let bar = CGRect { origin: CGPoint { x: 10.0, y: y - 1.5 }, size: CGSize { width: (width - 20.0).max(20.0), height: 3.0 } };
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bar, 1.5, 1.5).fill();
+    }
+}
+
+/// Whether the thumbnails view currently has keyboard focus in window `id`.
+pub(super) fn thumbs_focused(id: usize) -> bool {
+    with(id, |d| {
+        if d.sidebar.item.isCollapsed() || d.sidebar.mode != Mode::Thumbnails {
+            return false;
+        }
+        d.window.firstResponder().is_some_and(|r| {
+            std::ptr::eq((&*r as &NSResponder) as *const NSResponder, (&*d.sidebar.thumbs as &NSResponder) as *const NSResponder)
+        })
+    })
+    .unwrap_or(false)
 }
 
 /// Draws `text` centred on `x`, its top at `y`.

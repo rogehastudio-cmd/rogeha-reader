@@ -36,13 +36,18 @@ use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Req
 
 use super::assistant::{self, Assistant};
 use super::comments::{self, Comments};
+use super::dsign::{self, Digital};
 use super::forms::{self, Forms};
 use super::sign::{self, Signing};
 use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
+use super::pages::{self, Pages};
 use super::places::{self, Place};
+use super::print;
+use super::redact::{self, Redact};
 use super::sidebar::{self, Mode, Sidebar};
+use super::tools::{self, Tools};
 use super::{message, ns};
 
 /// How the zoom is chosen: from the window's width, or set by the person.
@@ -88,6 +93,10 @@ pub(super) struct Document {
     pub(super) comments: Comments,
     pub(super) forms: Forms,
     pub(super) signing: Signing,
+    pub(super) digital: Digital,
+    pub(super) pages: Pages,
+    pub(super) redact: Redact,
+    pub(super) tools: Tools,
     pub(super) assistant: Assistant,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
@@ -211,8 +220,8 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            // A signature being placed (`sign.rs`) has the mouse first.
-            if !sign::mouse_down(self.ivars().id, at) {
+            // A signature being placed (`sign.rs`) or Black out (`redact.rs`) has the mouse first.
+            if !sign::mouse_down(self.ivars().id, at) && !redact::mouse_down(self.ivars().id, at) {
                 edit::mouse_down(self.ivars().id, at);
             }
         }
@@ -221,7 +230,7 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            if !sign::mouse_up(self.ivars().id) {
+            if !sign::mouse_up(self.ivars().id) && !redact::mouse_up(self.ivars().id, at) {
                 edit::mouse_up(self.ivars().id, at);
             }
         }
@@ -231,16 +240,20 @@ define_class!(
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
             // Scroll when the drag leaves the window.
             self.autoscroll(event);
-            if !sign::mouse_dragged(self.ivars().id, at) {
+            if !sign::mouse_dragged(self.ivars().id, at) && !redact::mouse_dragged(self.ivars().id, at) {
                 edit::mouse_dragged(self.ivars().id, at);
             }
         }
 
-        /// The text cursor over the pages; cross hairs while a note is being placed.
+        /// The text cursor over the pages; cross hairs while a note, signature, or redaction box is being placed.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
             let id = self.ivars().id;
-            let cursor = if comments::note_tool_on(id) || sign::placing(id) { NSCursor::crosshairCursor() } else { NSCursor::IBeamCursor() };
+            let cursor = if comments::note_tool_on(id) || sign::placing(id) || redact::active(id) {
+                NSCursor::crosshairCursor()
+            } else {
+                NSCursor::IBeamCursor()
+            };
             self.addCursorRect_cursor(self.visibleRect(), &cursor);
         }
 
@@ -280,6 +293,10 @@ fn key(view: &PageView, event: &NSEvent) -> bool {
         return sign::apply(id);
     }
     if event.keyCode() == 53 && sign::cancel_placing(id) {
+        return true;
+    }
+    if event.keyCode() == 53 && redact::active(id) {
+        redact::close(id);
         return true;
     }
     // Escape stops placing a note, or else closes the find bar.
@@ -442,7 +459,16 @@ fn draw(view: &PageView, dirty: CGRect) {
             in_dirty
                 .map(|p| {
                     let image = d.images.get(&p).map(|(_, image)| image.clone());
-                    (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p), sign::preview(d, p))
+                    (
+                        d.layout.pages[p],
+                        image,
+                        forms::boxes(d, p),
+                        find::marks(d, p),
+                        edit::marks(d, p),
+                        comments::outline(d, p),
+                        sign::preview(d, p),
+                        redact::boxes(d, p),
+                    )
                 })
                 .collect::<Vec<_>>(),
         )
@@ -450,7 +476,7 @@ fn draw(view: &PageView, dirty: CGRect) {
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, fields, marks, selected, outline, signature) in pages {
+    for (r, image, fields, marks, selected, outline, signature, redactions) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -477,6 +503,7 @@ fn draw(view: &PageView, dirty: CGRect) {
         if let Some((image, rect)) = signature {
             sign::draw_preview(image.as_deref(), rect);
         }
+        redact::draw_boxes(&redactions);
     }
 }
 
@@ -517,7 +544,7 @@ fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
 }
 
 /// A thumbnail (one 0x00RRGGBB number per pixel) as a Core Graphics image.
-fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
+pub(super) fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
     if image.pixels.len() < image.width * image.height {
         return None;
     }
@@ -560,7 +587,7 @@ fn image(w: usize, h: usize, info: u32, fill: impl FnOnce(&mut [u8])) -> Option<
     }
 }
 
-/// "Page 3 of 12" in the window's subtitle, for the page at the top of the window.
+/// "Page 3 of 12" (plus any digital signature status) in the window's subtitle.
 pub(super) fn show_page_number(d: &mut Document) {
     let count = d.layout.pages.len();
     let page = (count > 0).then(|| top_page(d));
@@ -568,9 +595,16 @@ pub(super) fn show_page_number(d: &mut Document) {
         return;
     }
     d.shown = page;
-    let text = page.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
-    d.window.setSubtitle(&ns(&text));
+    refresh_subtitle(d);
     sidebar::current_changed(d, d.id);
+}
+
+/// Updates the window's subtitle from the current page and digital signature state.
+pub(super) fn refresh_subtitle(d: &mut Document) {
+    let count = d.layout.pages.len();
+    let page_text = d.shown.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
+    let text = dsign::subtitle(&page_text, &d.digital.list);
+    d.window.setSubtitle(&ns(&text));
 }
 
 // ----- The window -----
@@ -676,6 +710,9 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             sign::closing(self.ivars().id);
+            dsign::closing(self.ivars().id);
+            redact::closing(self.ivars().id);
+            tools::closing(self.ivars().id);
             assistant::closing(self.ivars().id);
             closed(self.ivars().id);
         }
@@ -689,11 +726,12 @@ define_class!(
             text_command(self.ivars().id, control, text_view, command)
         }
 
-        /// The name typed into the Sign sheet changed (`sign.rs`).
+        /// The name typed into the Sign or Create Certificate sheet changed (`sign.rs`, `dsign.rs`).
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, notification: &NSNotification) {
             if let Some(control) = notification.object() {
                 sign::text_changed(self.ivars().id, &control);
+                dsign::text_changed(self.ivars().id, &control);
             }
         }
 
@@ -890,6 +928,158 @@ define_class!(
             sign::cancel_placing(self.ivars().id);
         }
 
+        /// Tools > Black Out (Redact)… (`redact.rs`).
+        #[unsafe(method(showRedactPanel:))]
+        fn show_redact_panel(&self, _sender: Option<&AnyObject>) {
+            redact::show(self.ivars().id);
+        }
+
+        #[unsafe(method(redactEveryPage:))]
+        fn redact_every_page(&self, _sender: Option<&AnyObject>) {
+            redact::toggle_every_page(self.ivars().id);
+        }
+
+        #[unsafe(method(redactFind:))]
+        fn redact_find(&self, _sender: Option<&AnyObject>) {
+            redact::find(self.ivars().id);
+        }
+
+        #[unsafe(method(redactClear:))]
+        fn redact_clear(&self, _sender: Option<&AnyObject>) {
+            redact::clear(self.ivars().id);
+        }
+
+        #[unsafe(method(redactApply:))]
+        fn redact_apply(&self, _sender: Option<&AnyObject>) {
+            redact::apply(self.ivars().id);
+        }
+
+        #[unsafe(method(redactCancel:))]
+        fn redact_cancel(&self, _sender: Option<&AnyObject>) {
+            redact::close(self.ivars().id);
+        }
+
+        /// Tools > Compress PDF… and Recognize Text (OCR)… (`tools.rs`).
+        #[unsafe(method(showCompressSheet:))]
+        fn show_compress_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_compress(self.ivars().id);
+        }
+
+        #[unsafe(method(compressPreset:))]
+        fn compress_preset(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::compress_preset(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(compressStart:))]
+        fn compress_start(&self, _sender: Option<&AnyObject>) {
+            tools::compress_start(self.ivars().id);
+        }
+
+        #[unsafe(method(compressCancel:))]
+        fn compress_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::compress_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(compressClose:))]
+        fn compress_close(&self, _sender: Option<&AnyObject>) {
+            tools::compress_close(self.ivars().id);
+        }
+
+        #[unsafe(method(compressOpenResult:))]
+        fn compress_open_result(&self, _sender: Option<&AnyObject>) {
+            tools::compress_open_result(self.ivars().id);
+        }
+
+        #[unsafe(method(showOcrSheet:))]
+        fn show_ocr_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_ocr(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrToggleLang:))]
+        fn ocr_toggle_lang(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::ocr_toggle_lang(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(ocrDownload:))]
+        fn ocr_download(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_download_missing(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrStart:))]
+        fn ocr_start(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_start(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrCancel:))]
+        fn ocr_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrClose:))]
+        fn ocr_close(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_close(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrOpenResult:))]
+        fn ocr_open_result(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_open_result(self.ivars().id);
+        }
+
+        /// Tools > Sign with Certificate… and Signatures… (`dsign.rs`).
+        #[unsafe(method(showCertSignSheet:))]
+        fn show_cert_sign_sheet(&self, _sender: Option<&AnyObject>) {
+            dsign::show_sign_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(showSignaturesSheet:))]
+        fn show_signatures_sheet(&self, _sender: Option<&AnyObject>) {
+            dsign::show_list(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCloseList:))]
+        fn dsign_close_list(&self, _sender: Option<&AnyObject>) {
+            dsign::close_list_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignOpenFromList:))]
+        fn dsign_open_from_list(&self, _sender: Option<&AnyObject>) {
+            dsign::list_to_sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignChooseCert:))]
+        fn dsign_choose_cert(&self, _sender: Option<&AnyObject>) {
+            dsign::choose_cert(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignShowCreate:))]
+        fn dsign_show_create(&self, _sender: Option<&AnyObject>) {
+            dsign::show_create(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignBack:))]
+        fn dsign_back(&self, _sender: Option<&AnyObject>) {
+            dsign::back_to_sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCancel:))]
+        fn dsign_cancel(&self, _sender: Option<&AnyObject>) {
+            dsign::close_sign_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignSign:))]
+        fn dsign_sign(&self, _sender: Option<&AnyObject>) {
+            dsign::sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCreate:))]
+        fn dsign_create(&self, _sender: Option<&AnyObject>) {
+            dsign::create_cert(self.ivars().id);
+        }
+
         /// Tools > Assistant (`assistant.rs`).
         #[unsafe(method(toggleAssistant:))]
         fn toggle_assistant(&self, _sender: Option<&AnyObject>) {
@@ -959,7 +1149,42 @@ define_class!(
 
         #[unsafe(method(delete:))]
         fn delete(&self, _sender: Option<&AnyObject>) {
-            comments::delete(self.ivars().id);
+            if sidebar::thumbs_focused(self.ivars().id) {
+                pages::delete(self.ivars().id);
+            } else {
+                comments::delete(self.ivars().id);
+            }
+        }
+
+        /// Page operations and combining PDFs (`pages.rs`).
+        #[unsafe(method(rotatePagesLeft:))]
+        fn rotate_pages_left(&self, _sender: Option<&AnyObject>) {
+            pages::rotate(self.ivars().id, -90);
+        }
+
+        #[unsafe(method(rotatePagesRight:))]
+        fn rotate_pages_right(&self, _sender: Option<&AnyObject>) {
+            pages::rotate(self.ivars().id, 90);
+        }
+
+        #[unsafe(method(movePagesUp:))]
+        fn move_pages_up(&self, _sender: Option<&AnyObject>) {
+            pages::move_step(self.ivars().id, true);
+        }
+
+        #[unsafe(method(movePagesDown:))]
+        fn move_pages_down(&self, _sender: Option<&AnyObject>) {
+            pages::move_step(self.ivars().id, false);
+        }
+
+        #[unsafe(method(deletePages:))]
+        fn delete_pages(&self, _sender: Option<&AnyObject>) {
+            pages::delete(self.ivars().id);
+        }
+
+        #[unsafe(method(insertPdfs:))]
+        fn insert_pdfs(&self, _sender: Option<&AnyObject>) {
+            pages::insert_pdfs(self.ivars().id);
         }
 
         #[unsafe(method(showFindBar:))]
@@ -989,7 +1214,11 @@ define_class!(
 
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            edit::select_all(self.ivars().id);
+            if sidebar::thumbs_focused(self.ivars().id) {
+                pages::select_all(self.ivars().id);
+            } else {
+                edit::select_all(self.ivars().id);
+            }
         }
 
         #[unsafe(method(saveDocument:))]
@@ -1002,6 +1231,11 @@ define_class!(
         fn save_document_as(&self, _sender: Option<&AnyObject>) {
             forms::finish(self.ivars().id, true);
             edit::save_as(self.ivars().id);
+        }
+
+        #[unsafe(method(printDocument:))]
+        fn print_document(&self, _sender: Option<&AnyObject>) {
+            print::show(self.ivars().id);
         }
 
         #[unsafe(method(highlightText:))]
@@ -1103,6 +1337,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(saveDocumentAs:) {
         return edit::is_pdf(id);
     }
+    if sel == sel!(printDocument:) {
+        return print::can_print(id);
+    }
     if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) || sel == sel!(commentOnSelectedText:) {
         return edit::can_mark(id);
     }
@@ -1113,12 +1350,32 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
         item.setState(if assistant::is_open(id) { NSControlStateValueOn } else { NSControlStateValueOff });
         return with(id, |d| d.info.is_some()).unwrap_or(false);
     }
+    if sel == sel!(showRedactPanel:)
+        || sel == sel!(showCompressSheet:)
+        || sel == sel!(showOcrSheet:)
+        || sel == sel!(showCertSignSheet:)
+        || sel == sel!(showSignaturesSheet:)
+    {
+        return edit::is_pdf(id);
+    }
     if sel == sel!(addNote:) {
         item.setState(if comments::note_tool_on(id) { NSControlStateValueOn } else { NSControlStateValueOff });
         return edit::is_pdf(id);
     }
     if sel == sel!(delete:) {
-        return comments::can_delete(id);
+        return if sidebar::thumbs_focused(id) { pages::can_delete(id) } else { comments::can_delete(id) };
+    }
+    if sel == sel!(rotatePagesLeft:) || sel == sel!(rotatePagesRight:) || sel == sel!(insertPdfs:) {
+        return pages::can_edit(id);
+    }
+    if sel == sel!(movePagesUp:) {
+        return pages::can_move(id, true);
+    }
+    if sel == sel!(movePagesDown:) {
+        return pages::can_move(id, false);
+    }
+    if sel == sel!(deletePages:) {
+        return pages::can_delete(id);
     }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
@@ -1252,6 +1509,10 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         comments: Comments::default(),
         forms: Forms::default(),
         signing: Signing::default(),
+        digital: Digital::default(),
+        pages: Pages::default(),
+        redact: Redact::default(),
+        tools: Tools::default(),
         assistant: Assistant::default(),
         after_save: AfterSave::Nothing,
     };
@@ -1299,6 +1560,7 @@ enum After {
     Close,
     /// A save failed: say why (and stop quitting).
     SaveFailed(String),
+    Alert { title: String, text: String },
     Password { path: PathBuf, wrong: bool },
     Failed(String),
 }
@@ -1325,6 +1587,7 @@ fn pump(id: usize) {
                 super::save_done(false);
                 message("The document could not be saved", &text);
             }
+            Some(After::Alert { title, text }) => redact::show_report(&title, &text),
             Some(After::Failed(text)) => {
                 let (window, name) = match with(id, |d| (d.window.clone(), file_name(&d.path))) {
                     Some(w) => w,
@@ -1359,8 +1622,10 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
             relayout(d, None);
             sidebar::relayout(d);
+            pages::doc_updated(d, d.id);
             comments::opened(d);
             forms::opened(d);
+            dsign::opened(d);
             assistant::edit_outcome(d, Ok(()));
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
@@ -1407,6 +1672,13 @@ fn handle(d: &mut Document, event: Event) -> After {
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
         Event::Fields { list, .. } => forms::listed(d, list),
+        Event::FoundAll { query, hits } => redact::found(d, query, hits),
+        Event::Redacted { path, report } => {
+            let (title, text) = redact::done(d, path, report);
+            return After::Alert { title, text };
+        }
+        Event::Signatures { list, .. } => dsign::listed(d, list),
+        Event::Signed(path) => dsign::signed(d, path),
         Event::Saved(path) => {
             if path != d.path {
                 // Save As: the window now shows the new file.
@@ -1431,7 +1703,9 @@ fn handle(d: &mut Document, event: Event) -> After {
         }
         Event::Error(text) => {
             assistant::edit_outcome(d, Err(&text));
-            d.window.setSubtitle(&ns(&text));
+            if !redact::error(d, &text) && !dsign::error(d, &text) {
+                d.window.setSubtitle(&ns(&text));
+            }
         }
         _ => {}
     }

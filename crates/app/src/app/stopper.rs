@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
-pub(super) struct Stopper(Arc<Inner>);
+pub(crate) struct Stopper(Arc<Inner>);
 
 #[derive(Default)]
 struct Inner {
@@ -37,7 +37,7 @@ impl Stopper {
     }
 
     /// End the helper now. Its output then ends, and the waiting thread reports a cancel.
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
         if let Some(child) = self.0.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = child.kill();

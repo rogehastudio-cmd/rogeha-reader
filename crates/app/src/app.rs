@@ -34,6 +34,15 @@ mod sign;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sign::{SavedSignature, forget_saved_signature, remember_saved_signature, saved_signatures};
 mod stopper;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use compress::{Outcome as CompressOutcome, megabytes, run_helper as run_compress_helper};
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use ocr::{
+    LANGUAGES as OCR_LANGUAGES, Msg as OcrMsg, download as ocr_download, installed as ocr_installed,
+    run_helper as run_ocr_helper,
+};
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use stopper::Stopper;
 
 /// PDF points (1/72") to screen pixels at 100% zoom (96 dpi).
 const PT_TO_PX: f32 = 96.0 / 72.0;
