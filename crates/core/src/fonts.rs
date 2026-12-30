@@ -14,12 +14,15 @@
 
 /// Tell MuPDF where to find installed fonts. Safe to call often; only the first call counts.
 pub fn install() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             if std::env::var_os("ROGEHA_NO_SYSTEM_FONTS").is_none() {
+                #[cfg(windows)]
                 mupdf::set_font_loader(win::WindowsFonts);
+                #[cfg(target_os = "macos")]
+                mupdf::set_font_loader(mac::MacFonts);
             }
         });
     }
@@ -390,6 +393,197 @@ mod win {
                 // Arrows, symbols, dingbats and emoji belong to no script.
                 UCDN_SCRIPT_COMMON => first_of(&[("seguisym.ttf", 0), ("seguiemj.ttf", 0)]),
                 _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::collections::HashMap;
+    use std::os::unix::io::AsRawFd;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    use mupdf::{CjkFontOrdering, Font, FontHints, FontLoader};
+    use mupdf_sys::*;
+
+    use super::{candidates, is_standard, parse_name, squash};
+
+    pub struct MacFonts;
+
+    const _: () = assert!(std::mem::size_of::<Font>() == std::mem::size_of::<*mut fz_font>());
+
+    fn font_dirs() -> Vec<PathBuf> {
+        let mut dirs = vec![
+            PathBuf::from("/System/Library/Fonts"),
+            PathBuf::from("/System/Library/Fonts/Supplemental"),
+            PathBuf::from("/Library/Fonts"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+        dirs
+    }
+
+    fn installed() -> &'static HashMap<String, PathBuf> {
+        static LIST: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+        LIST.get_or_init(|| {
+            let mut map = HashMap::new();
+            for dir in font_dirs() {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue };
+                    if !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                    let key = squash(stem);
+                    if let Some(plain) = key.strip_suffix("regular") {
+                        map.entry(plain.to_owned()).or_insert_with(|| path.clone());
+                    }
+                    map.insert(key, path);
+                }
+            }
+            map
+        })
+    }
+
+    fn map(path: &Path) -> Option<&'static [u8]> {
+        let file = std::fs::File::open(path).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|len| *len > 0)?;
+        // SAFETY: read-only private mmap kept for the lifetime of the process (font files stay mapped).
+        unsafe {
+            let ptr = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0);
+            if ptr == libc::MAP_FAILED || ptr.is_null() {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(ptr.cast::<u8>(), len))
+        }
+    }
+
+    fn load(path: &Path, index: i32) -> Option<Font> {
+        static LOADED: Mutex<Option<HashMap<(PathBuf, i32), usize>>> = Mutex::new(None);
+        let mut loaded = LOADED.lock().ok()?;
+        let loaded = loaded.get_or_insert_with(HashMap::new);
+        let key = (path.to_path_buf(), index);
+        let raw = match loaded.get(&key) {
+            Some(&raw) => raw as *mut fz_font,
+            None => {
+                let data = map(path)?;
+                let name = std::ffi::CString::new(path.file_stem()?.to_string_lossy().as_bytes()).ok()?;
+                let mut error: *mut mupdf_error_t = std::ptr::null_mut();
+                // SAFETY: valid context, NUL-terminated name, and permanently mapped font bytes.
+                let raw = unsafe {
+                    let raw = mupdf_new_font_from_memory(
+                        crate::engine::raw_context(),
+                        name.as_ptr(),
+                        index,
+                        data.as_ptr(),
+                        i32::try_from(data.len()).ok()?,
+                        &mut error,
+                    );
+                    if !error.is_null() {
+                        mupdf_drop_error(error);
+                        return None;
+                    }
+                    raw
+                };
+                if raw.is_null() {
+                    return None;
+                }
+                loaded.insert(key, raw as usize);
+                raw
+            }
+        };
+        // SAFETY: `raw` is a live `fz_font`; `Font` wraps a single `*mut fz_font` (checked above).
+        unsafe {
+            fz_keep_font(crate::engine::raw_context(), raw);
+            Some(std::mem::transmute::<*mut fz_font, Font>(raw))
+        }
+    }
+
+    fn first_of(paths: &[(&str, i32)]) -> Option<Font> {
+        paths.iter().find_map(|(rel, index)| {
+            let p = Path::new("/System/Library/Fonts").join(rel);
+            p.exists().then(|| load(&p, *index)).flatten()
+        })
+    }
+
+    const JAPANESE: &[(&str, i32)] = &[("Hiragino Sans GB.ttc", 0), ("ヒラギノ角ゴシック W3.ttc", 0), ("PingFang.ttc", 0)];
+    const JAPANESE_SERIF: &[(&str, i32)] = &[("ヒラギノ明朝 ProN.ttc", 0), ("Supplemental/Songti.ttc", 0), ("PingFang.ttc", 0)];
+    const KOREAN: &[(&str, i32)] = &[("AppleSDGothicNeo.ttc", 0), ("PingFang.ttc", 0)];
+    const KOREAN_SERIF: &[(&str, i32)] = &[("Supplemental/AppleMyungjo.ttf", 0), ("AppleSDGothicNeo.ttc", 0)];
+    const SIMPLIFIED: &[(&str, i32)] = &[("PingFang.ttc", 0), ("STHeiti Medium.ttc", 0), ("Supplemental/Songti.ttc", 0)];
+    const SIMPLIFIED_SERIF: &[(&str, i32)] = &[("Supplemental/Songti.ttc", 0), ("PingFang.ttc", 0)];
+    const TRADITIONAL: &[(&str, i32)] = &[("PingFang.ttc", 0), ("Supplemental/Songti.ttc", 0)];
+    const TRADITIONAL_SERIF: &[(&str, i32)] = &[("Supplemental/Songti.ttc", 0), ("PingFang.ttc", 0)];
+
+    impl FontLoader for MacFonts {
+        fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+            let wanted = parse_name(name, hints.bold, hints.italic);
+            if wanted.family.is_empty() || is_standard(&wanted.family) {
+                return None;
+            }
+            let fonts = installed();
+            let stand_in: &[(&str, i32)] = match wanted.family.as_str() {
+                _ if fonts.contains_key(&wanted.family) => &[],
+                "notosanssymbols" | "notosanssymbols2" | "notomusic" | "notosansmath" => &[("Apple Symbols.ttf", 0)],
+                "notoemoji" => &[("Apple Symbols.ttf", 0)],
+                _ => &[],
+            };
+            if !stand_in.is_empty() {
+                return first_of(stand_in);
+            }
+            candidates(&wanted, hints.needs_exact_metrics)
+                .iter()
+                .find_map(|name| fonts.get(name))
+                .and_then(|path| load(path, 0))
+        }
+
+        fn load_cjk_font(&self, _name: &str, ordering: CjkFontOrdering, serif: bool) -> Option<Font> {
+            first_of(match (ordering, serif) {
+                (CjkFontOrdering::AdobeJapan, false) => JAPANESE,
+                (CjkFontOrdering::AdobeJapan, true) => JAPANESE_SERIF,
+                (CjkFontOrdering::AdobeKorea, false) => KOREAN,
+                (CjkFontOrdering::AdobeKorea, true) => KOREAN_SERIF,
+                (CjkFontOrdering::AdobeGb, false) => SIMPLIFIED,
+                (CjkFontOrdering::AdobeGb, true) => SIMPLIFIED_SERIF,
+                (CjkFontOrdering::AdobeCns, false) => TRADITIONAL,
+                (CjkFontOrdering::AdobeCns, true) => TRADITIONAL_SERIF,
+            })
+        }
+
+        #[allow(non_upper_case_globals)]
+        fn load_fallback_font(&self, script: u32, language: u32, hints: FontHints) -> Option<Font> {
+            match script {
+                UCDN_SCRIPT_HAN | UCDN_SCRIPT_BOPOMOFO => first_of(match (language as fz_text_language, hints.serif) {
+                    (FZ_LANG_ja, false) => JAPANESE,
+                    (FZ_LANG_ja, true) => JAPANESE_SERIF,
+                    (FZ_LANG_ko, false) => KOREAN,
+                    (FZ_LANG_ko, true) => KOREAN_SERIF,
+                    (FZ_LANG_zh_Hant, false) => TRADITIONAL,
+                    (FZ_LANG_zh_Hant, true) => TRADITIONAL_SERIF,
+                    (_, false) => SIMPLIFIED,
+                    (_, true) => SIMPLIFIED_SERIF,
+                }),
+                UCDN_SCRIPT_HIRAGANA | UCDN_SCRIPT_KATAKANA => first_of(if hints.serif { JAPANESE_SERIF } else { JAPANESE }),
+                UCDN_SCRIPT_HANGUL => first_of(if hints.serif { KOREAN_SERIF } else { KOREAN }),
+                UCDN_SCRIPT_LATIN | UCDN_SCRIPT_GREEK | UCDN_SCRIPT_CYRILLIC if hints.serif => {
+                    first_of(&[("Supplemental/Times New Roman.ttf", 0), ("Times.ttc", 0)])
+                }
+                UCDN_SCRIPT_LATIN | UCDN_SCRIPT_GREEK | UCDN_SCRIPT_CYRILLIC => {
+                    first_of(&[("HelveticaNeue.ttc", 0), ("Helvetica.ttc", 0), ("SFNS.ttf", 0)])
+                }
+                UCDN_SCRIPT_ARABIC => first_of(&[("GeezaPro.ttc", 0), ("Supplemental/Arial Unicode.ttf", 0)]),
+                UCDN_SCRIPT_HEBREW => first_of(&[("Supplemental/Arial Hebrew.ttf", 0), ("Supplemental/Arial Unicode.ttf", 0)]),
+                UCDN_SCRIPT_THAI => first_of(&[("Thonburi.ttc", 0), ("Supplemental/Arial Unicode.ttf", 0)]),
+                UCDN_SCRIPT_DEVANAGARI..=UCDN_SCRIPT_SINHALA => {
+                    first_of(&[("Kohinoor.ttc", 0), ("Supplemental/Arial Unicode.ttf", 0)])
+                }
+                UCDN_SCRIPT_COMMON => first_of(&[("Apple Symbols.ttf", 0)]),
+                _ => first_of(&[("Supplemental/Arial Unicode.ttf", 0)]),
             }
         }
     }

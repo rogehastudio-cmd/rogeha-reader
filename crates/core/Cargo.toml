@@ -20,3 +20,7 @@ p12-keystore = "0.4"
 [target.'cfg(windows)'.dependencies]
 # The registry's list of installed fonts, and reading font files without copying them.
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_RestartManager"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Memory-mapping installed macOS font files without copying them.
+libc = "0.2"

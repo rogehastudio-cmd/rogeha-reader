@@ -105,9 +105,10 @@ the file anew, so the copy's signature no longer checks out; both windows say so
 `outlines()`, which ends the process on an entry without a title; such an entry shows as "(no title)".
 
 **Fonts.** When a document names a font it does not carry, MuPDF asks the reader. `fonts.rs` answers
-from the registry's list of installed fonts (by family and style) and, for Chinese, Japanese, Korean
-and other scripts, symbols and emoji, with the fonts Windows ships for them. Font files are mapped into
-memory, not read, so a 20 MB font costs almost nothing. Windows only; elsewhere MuPDF falls back to its
+from the registry's list of installed fonts on Windows and from `/System/Library/Fonts`, `/Library/Fonts`
+and `~/Library/Fonts` on macOS (by family and style), plus script fallbacks for Chinese, Japanese, Korean,
+Arabic, Hebrew, Indic scripts and symbols. Font files are mapped into memory (`MapViewOfFile` on Windows,
+`mmap` on macOS), not read, so a 20 MB font costs almost nothing. On Linux MuPDF falls back to its
 built-in fonts.
 
 ## The two threads
@@ -292,6 +293,40 @@ feature until the Mac app has them.
   handle, kept inside the page. A small panel under it has Apply Signature (Return) and Cancel
   (Escape); Apply stamps it with `Request::StampSignature`, so it is one step in Undo. This is a
   picture of a signature, not a digital signature with a certificate; the sheet says so.
+- `mac/dsign.rs`: digital (certificate) signatures. When a PDF opens, the window asks the document
+  thread to check any signatures (`Request::ListSignatures`) and shows a short summary in the window's
+  subtitle beside the page number ("Signed by …", "2 signatures", "Signed, then changed", or "Signature
+  problem …"). `Tools > Signatures…` opens a sheet listing every signature in plain language (status,
+  what was added after signing, self-signed note, signing time, reason and place). `Tools > Sign with
+  Certificate…` opens a sheet to sign with a `.p12` / `.pfx` file (`Request::SignDocument`, checking the
+  password before asking where to save and clearing it once sent) or to create a new self-signed `.p12`
+  identity (`Identity::create_self_signed` on a background thread). Saving changes into a digitally
+  signed document warns first and asks whether to continue.
+- `mac/pages.rs`: page operations and combining PDFs. In the thumbnails sidebar (`mac/sidebar.rs`), a
+  click selects a page and goes to it, ⌘-click toggles a page in the selection, ⇧-click selects a range,
+  ⌘A selects all pages, and dragging thumbnails reorders them with an accent insertion bar (`Request::Reorder`).
+  The Tools menu adds Rotate Left (⌘L), Rotate Right (⌘R), Move Page Up (⌥⌘[), Move Page Down (⌥⌘]),
+  Delete Page… (also ⌫ / Edit > Delete when thumbnails have focus, with confirmation) and Insert Pages
+  from File… (`Request::InsertPdfs`, inserting after the last selected page or at the end). Every change
+  goes through the document thread so it is one Undo step.
+- `mac/redact.rs`: Black out (redact) mode (`Tools > Black Out (Redact)…`). Opens a floating utility
+  panel attached to the document window so the user can drag boxes over pages (or apply the same box to
+  every page), click a box to remove it, or mark a text everywhere (`Request::FindAll`). Saving runs
+  `Request::Redact` to write a new copy, switches the window to that copy, and shows the verification
+  report in an alert.
+- `mac/tools.rs`: Compress PDF (`Tools > Compress PDF…`) and Recognize Text / OCR (`Tools > Recognize
+  Text (OCR)…`) sheets. Both reuse the Windows reader's helper-process runners (`--compress`, `--ocr`),
+  `Stopper` cancellation, and SHA-256-verified Tesseract language downloads, with live page-by-page OCR
+  progress and an option to open the resulting copy.
+- `mac/print.rs`: native macOS printing (`File > Print…`, ⌘P) through `NSPrintOperation` and `NSPrintInfo`.
+  A paginated `PrintView` reports the page count (`knowsPageRange:`, `rectForPage:`) and renders each page
+  on demand via the document thread (`Engine::render_for_print` at up to 300 dpi for printing, 144 dpi for
+  the Print sheet's live preview), fitting and auto-rotating landscape pages onto the paper's imageable area.
+- `mac/assistant.rs`: the AI assistant (`Tools > Assistant`, ⌥⌘A). Opens a resizable floating utility
+  panel attached to the document window, starts `rogeha-agent` lazily on first open (`AgentHost`), streams
+  answers into a selectable transcript, offers quick actions (Summarize, Explain Page, Translate Page) and
+  provider/model/Keychain API key settings, and runs all 11 document tools with an explicit `NSAlert`
+  approval prompt before every document-changing action.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -310,8 +345,7 @@ feature until the Mac app has them.
   and `package/macos/RogehaAgent.entitlements`), `--sign` / `SIGN_IDENTITY` (hardened runtime + timestamp
   for notarization), and `--dmg` (compressed disk image with an Applications symlink).
 
-Signing with a certificate and the signatures list, the other tools, printing, the sandbox and the App
-Store package come in the next steps; the plan is in the pull requests named "macOS: …".
+Notarization and Mac App Store submission with the owner's Apple Developer certificate remain for distribution.
 
 ## Printing
 
@@ -539,7 +573,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), native macOS printing (⌘P), the AI assistant (⌥⌘A), Two Pages (`⌘2`), Dark Pages (`⌥⌘D`), clickable links, crash-recovery copies, macOS system fonts, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

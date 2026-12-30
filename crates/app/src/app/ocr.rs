@@ -13,7 +13,7 @@ use super::ReaderApp;
 use super::stopper::Stopper;
 
 /// (Tesseract code, name shown). The "fast" models from the Tesseract project, a few MB each.
-const LANGUAGES: [(&str, &str); 8] = [
+pub(crate) const LANGUAGES: [(&str, &str); 8] = [
     ("eng", "English"),
     ("deu", "German"),
     ("fra", "French"),
@@ -53,7 +53,7 @@ fn curl() -> PathBuf {
     PathBuf::from("curl")
 }
 
-enum Msg {
+pub(crate) enum Msg {
     Progress(usize, usize),
     Done { recognised: u64, with_text: u64, words: u64, output: PathBuf },
     Failed(String),
@@ -89,7 +89,7 @@ fn data_dir() -> PathBuf {
     super::app_data_dir().join("tessdata")
 }
 
-fn installed(code: &str) -> bool {
+pub(crate) fn installed(code: &str) -> bool {
     data_dir().join(format!("{code}.traineddata")).is_file()
 }
 
@@ -104,7 +104,7 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 
 /// Fetch language files with the system's `curl` (part of Windows 10+, macOS and most Linux
 /// systems), so the reader itself carries no networking code.
-fn download(codes: Vec<&'static str>) -> Result<(), String> {
+pub(crate) fn download(codes: Vec<&'static str>) -> Result<(), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     for code in codes {
@@ -156,7 +156,7 @@ mod fingerprint_tests {
     }
 }
 
-fn run_helper(input: PathBuf, output: PathBuf, language: String, stopper: &Stopper, tx: &Sender<Msg>, wake: &dyn Fn()) -> Msg {
+pub(crate) fn run_helper(input: PathBuf, output: PathBuf, language: String, stopper: &Stopper, tx: &Sender<Msg>, wake: &dyn Fn()) -> Msg {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => return Msg::Failed(e.to_string()),

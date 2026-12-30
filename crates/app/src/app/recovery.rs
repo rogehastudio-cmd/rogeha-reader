@@ -81,10 +81,52 @@ fn recovered_name(original: &Path) -> PathBuf {
         .unwrap_or_else(|| folder.join(format!("{stem} (recovered).pdf")))
 }
 
-pub(super) fn forget(document: &Path) {
+pub(crate) fn forget(document: &Path) {
     let (copy, note) = files(document);
     let _ = std::fs::remove_file(copy);
     let _ = std::fs::remove_file(note);
+}
+
+/// Prepare a recovery note for `document` and return the path where `Request::WriteCopy` should write.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn prepare_copy(document: &Path) -> Option<PathBuf> {
+    let (copy, note) = files(document);
+    std::fs::create_dir_all(folder()).ok()?;
+    let about = json!({ "document": document.to_string_lossy(), "pid": std::process::id() });
+    let _ = super::write_file_safely(&note, about.to_string().as_bytes());
+    Some(copy)
+}
+
+/// Orphaned recovery copies left by readers that are no longer running: `(original, copy, target)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn orphaned_copies() -> Vec<(PathBuf, PathBuf, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(folder()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let note = entry.path();
+        if !note.extension().is_some_and(|x| x == "json") {
+            continue;
+        }
+        let about = std::fs::read_to_string(&note).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let copy = note.with_extension("pdf");
+        let (Some(document), pid) = (
+            about.as_ref().and_then(|v| v["document"].as_str()).map(PathBuf::from),
+            about.as_ref().and_then(|v| v["pid"].as_u64()).unwrap_or(0) as u32,
+        ) else {
+            let _ = std::fs::remove_file(&note);
+            continue;
+        };
+        if pid != std::process::id() && running(pid) {
+            continue;
+        }
+        if !copy.exists() {
+            let _ = std::fs::remove_file(&note);
+            continue;
+        }
+        let target = recovered_name(&document);
+        out.push((document, copy, target));
+    }
+    out
 }
 
 impl ReaderApp {

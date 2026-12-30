@@ -8,15 +8,21 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod assistant;
 mod comments;
 mod document;
+mod dsign;
 mod edit;
 mod find;
 mod forms;
 mod layout;
+mod pages;
 mod places;
+mod print;
+mod redact;
 mod sidebar;
 mod sign;
+mod tools;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -25,8 +31,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, NSUserDefaults};
 
@@ -70,6 +77,7 @@ define_class!(
             // To the front, also when started from a terminal (which keeps the focus otherwise).
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            offer_recovered(self.mtm());
             reopen_windows(self.mtm());
         }
 
@@ -158,7 +166,7 @@ fn should_terminate() -> NSApplicationTerminateReply {
         window.makeKeyAndOrderFront(None);
         match edit::ask_save(&name) {
             edit::Choice::Cancel => return NSApplicationTerminateReply::TerminateCancel,
-            edit::Choice::DontSave => {}
+            edit::Choice::DontSave => document::forget_recovery(id),
             edit::Choice::Save => to_save.push(id),
         }
     }
@@ -231,6 +239,33 @@ fn recent_titles(paths: &[PathBuf]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Offers any recovery copies left behind by an earlier crash or forced quit.
+fn offer_recovered(mtm: MainThreadMarker) {
+    if std::env::var_os("ROGEHA_DATA_DIR").is_some() {
+        return;
+    }
+    for (original, copy, target) in crate::app::orphaned_copies() {
+        let name = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let target_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&ns("Recover unsaved changes?"));
+        alert.setInformativeText(&ns(&format!(
+            "Rogeha Reader ended while \u{201c}{name}\u{201d} had unsaved changes. A copy with those changes was kept.\n\n\
+             Recover opens it as \u{201c}{target_name}\u{201d} next to the original, which stays unchanged."
+        )));
+        alert.addButtonWithTitle(&ns("Recover"));
+        alert.addButtonWithTitle(&ns("Discard"));
+        if alert.runModal() == NSAlertFirstButtonReturn {
+            if std::fs::copy(&copy, &target).is_ok() {
+                crate::app::forget_recovery(&original);
+                document::open(mtm, target);
+            }
+        } else {
+            crate::app::forget_recovery(&original);
+        }
+    }
 }
 
 /// The windows open when the app last quit come back, as in Preview, when the person keeps windows
@@ -309,7 +344,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("Close", Some(sel!(performClose:)), "w", cmd),
             ("Save", Some(sel!(saveDocument:)), "s", cmd),
-            ("Save As…", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("Save As\u{2026}", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("-", None, "", cmd),
+            ("Print\u{2026}", Some(sel!(printDocument:)), "p", cmd),
         ]),
         // Copy and Select All also work on the pages (the text of the page at the top); Cut and Paste
         // only in text boxes (the find field, the password question).
@@ -338,6 +375,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
             ("Zoom In", Some(sel!(zoomIn:)), "=", cmd),
             ("Zoom Out", Some(sel!(zoomOut:)), "-", cmd),
+            ("-", None, "", cmd),
+            ("Two Pages", Some(sel!(toggleTwoPages:)), "2", cmd),
+            ("Dark Pages", Some(sel!(toggleDarkPages:)), "d", opt_cmd),
         ]),
         ("Go", vec![
             ("Previous Page", Some(sel!(previousPage:)), up, opt_cmd),
@@ -356,6 +396,21 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("Sign with Certificate\u{2026}", Some(sel!(showCertSignSheet:)), "", cmd),
+            ("Signatures\u{2026}", Some(sel!(showSignaturesSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Rotate Left", Some(sel!(rotatePagesLeft:)), "l", cmd),
+            ("Rotate Right", Some(sel!(rotatePagesRight:)), "r", cmd),
+            ("Move Page Up", Some(sel!(movePagesUp:)), "[", opt_cmd),
+            ("Move Page Down", Some(sel!(movePagesDown:)), "]", opt_cmd),
+            ("Delete Page\u{2026}", Some(sel!(deletePages:)), "", cmd),
+            ("Insert Pages from File\u{2026}", Some(sel!(insertPdfs:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Black Out (Redact)\u{2026}", Some(sel!(showRedactPanel:)), "", cmd),
+            ("Compress PDF\u{2026}", Some(sel!(showCompressSheet:)), "", cmd),
+            ("Recognize Text (OCR)\u{2026}", Some(sel!(showOcrSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Assistant", Some(sel!(toggleAssistant:)), "a", opt_cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),
