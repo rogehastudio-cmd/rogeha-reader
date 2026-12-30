@@ -8,15 +8,21 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod assistant;
 mod comments;
 mod document;
+mod dsign;
 mod edit;
 mod find;
 mod forms;
 mod layout;
+mod pages;
 mod places;
+mod print;
+mod redact;
 mod sidebar;
 mod sign;
+mod tools;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -338,7 +344,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("Close", Some(sel!(performClose:)), "w", cmd),
             ("Save", Some(sel!(saveDocument:)), "s", cmd),
-            ("Save As…", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("Save As\u{2026}", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("-", None, "", cmd),
+            ("Print\u{2026}", Some(sel!(printDocument:)), "p", cmd),
         ]),
         // Copy and Select All also work on the pages (the text of the page at the top); Cut and Paste
         // only in text boxes (the find field, the password question).
@@ -388,6 +396,21 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("Sign with Certificate\u{2026}", Some(sel!(showCertSignSheet:)), "", cmd),
+            ("Signatures\u{2026}", Some(sel!(showSignaturesSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Rotate Left", Some(sel!(rotatePagesLeft:)), "l", cmd),
+            ("Rotate Right", Some(sel!(rotatePagesRight:)), "r", cmd),
+            ("Move Page Up", Some(sel!(movePagesUp:)), "[", opt_cmd),
+            ("Move Page Down", Some(sel!(movePagesDown:)), "]", opt_cmd),
+            ("Delete Page\u{2026}", Some(sel!(deletePages:)), "", cmd),
+            ("Insert Pages from File\u{2026}", Some(sel!(insertPdfs:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Black Out (Redact)\u{2026}", Some(sel!(showRedactPanel:)), "", cmd),
+            ("Compress PDF\u{2026}", Some(sel!(showCompressSheet:)), "", cmd),
+            ("Recognize Text (OCR)\u{2026}", Some(sel!(showOcrSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Assistant", Some(sel!(toggleAssistant:)), "a", opt_cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

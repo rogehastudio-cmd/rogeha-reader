@@ -192,8 +192,14 @@ pub(super) fn is_pdf(id: usize) -> bool {
     with(id, |d| d.info.as_ref().is_some_and(|i| i.is_pdf)).unwrap_or(false)
 }
 
-/// File > Save (⌘S): writes the changes into the file.
+/// File > Save (⌘S): writes the changes into the file. Warns first if the document is digitally signed.
 pub(super) fn save(id: usize, after: AfterSave) {
+    if !super::dsign::confirm_signed_save(id) {
+        if after == AfterSave::Quit {
+            super::save_done(false);
+        }
+        return;
+    }
     with(id, |d| {
         d.after_save = after;
         d.worker.send(Request::Save { target: None });
