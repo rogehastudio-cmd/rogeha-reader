@@ -10,7 +10,7 @@ use rogeha_core::Preset;
 use super::ReaderApp;
 use super::stopper::Stopper;
 
-pub(super) enum Outcome {
+pub(crate) enum Outcome {
     Done {
         before: u64,
         after: u64,
@@ -41,7 +41,7 @@ impl Default for CompressUi {
     }
 }
 
-fn megabytes(bytes: u64) -> String {
+pub(crate) fn megabytes(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.1} MB", bytes as f64 / 1e6)
     } else {
@@ -84,7 +84,7 @@ pub(super) fn remove_old_working_copies<'a>(folders: impl Iterator<Item = &'a st
     }
 }
 
-fn run_helper(input: PathBuf, output: PathBuf, preset: Preset, stopper: &Stopper) -> Outcome {
+pub(crate) fn run_helper(input: PathBuf, output: PathBuf, preset: Preset, stopper: &Stopper) -> Outcome {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => return Outcome::Failed(e.to_string()),

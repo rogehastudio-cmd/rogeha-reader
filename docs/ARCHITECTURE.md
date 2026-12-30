@@ -308,6 +308,15 @@ feature until the Mac app has them.
   Delete Page… (also ⌫ / Edit > Delete when thumbnails have focus, with confirmation) and Insert Pages
   from File… (`Request::InsertPdfs`, inserting after the last selected page or at the end). Every change
   goes through the document thread so it is one Undo step.
+- `mac/redact.rs`: Black out (redact) mode (`Tools > Black Out (Redact)…`). Opens a floating utility
+  panel attached to the document window so the user can drag boxes over pages (or apply the same box to
+  every page), click a box to remove it, or mark a text everywhere (`Request::FindAll`). Saving runs
+  `Request::Redact` to write a new copy, switches the window to that copy, and shows the verification
+  report in an alert.
+- `mac/tools.rs`: Compress PDF (`Tools > Compress PDF…`) and Recognize Text / OCR (`Tools > Recognize
+  Text (OCR)…`) sheets. Both reuse the Windows reader's helper-process runners (`--compress`, `--ocr`),
+  `Stopper` cancellation, and SHA-256-verified Tesseract language downloads, with live page-by-page OCR
+  progress and an option to open the resulting copy.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -552,7 +561,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not
