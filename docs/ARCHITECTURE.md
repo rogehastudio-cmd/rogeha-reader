@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.100 (15 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.102 (30 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -303,9 +303,12 @@ feature until the Mac app has them.
   page numbers), the zoom that fits the widest page to the window, the zoom steps (25 % to 400 %), and anchors that keep
   a spot of a page in place when the zoom or the window's width changes. No AppKit, so it is tested
   anywhere.
-- `tools/bundle-mac.sh` makes `artifacts/Rogeha Reader.app` for testing: Info.plist with the kinds of
-  file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
-  ad hoc signing. No icon, sandbox or distribution signing yet.
+- `tools/bundle-mac.sh` and `tools/make-mac-icon.sh` build `artifacts/Rogeha Reader.app` with `AppIcon.icns`
+  (generated from `package/store-logos/RogehaReader-2160.png`), `Info.plist` document types (so Finder
+  offers it under Open With), the bundled `rogeha-agent` helper, and `codesign --verify --deep --strict`.
+  Defaults to ad hoc signing for local testing; supports `--sandbox` (`package/macos/RogehaReader.entitlements`
+  and `package/macos/RogehaAgent.entitlements`), `--sign` / `SIGN_IDENTITY` (hardened runtime + timestamp
+  for notarization), and `--dmg` (compressed disk image with an Applications symlink).
 
 Signing with a certificate and the signatures list, the other tools, printing, the sandbox and the App
 Store package come in the next steps; the plan is in the pull requests named "macOS: …".

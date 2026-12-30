@@ -6,10 +6,10 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.99 (commit `80838d6`, plus changes not yet committed) |
-| Date | 15 December 2026 |
+| Version tested | 1.1.101 (commit `e9a2120`, plus changes not yet committed) |
+| Date | 30 December 2026 |
 | Command | `cargo test --release` |
-| Result | **All 76 automated tests passed** |
+| Result | **All 112 automated tests passed** |
 
 The version above is the build the tests ran on. Committing this report adds one to the build number.
 
@@ -17,17 +17,17 @@ The version above is the build the tests ran on. Committing this report adds one
 
 | Group | Tests | Passed | Failed |
 | --- | --- | --- | --- |
-| Assistant | 3 | 3 | 0 |
-| Engine, small parts | 8 | 8 | 0 |
-| tests/damaged.rs (target/release/deps/damaged-893dedd83c523bdc) | 1 | 1 | 0 |
-| tests/ec_signatures.rs (target/release/deps/ec_signatures-7d86af6dd0efec3d) | 4 | 4 | 0 |
+| unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b) | 3 | 3 | 0 |
+| unittests src/lib.rs (target/release/build/rogeha-core/b5c25e6be99f842d/out/rogeha_core-b5c25e6be99f842d) | 8 | 8 | 0 |
+| tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783) | 1 | 1 | 0 |
+| tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| Reader | 30 | 30 | 0 |
-| **All** | **76** | **76** | **0** |
+| unittests src/main.rs (target/release/build/rogeha-reader/cdd719a7059f7d81/out/rogeha_reader-cdd719a7059f7d81) | 66 | 66 | 0 |
+| **All** | **112** | **112** | **0** |
 
-### Assistant
+### unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b)
 
-The assistant's protocol and settings (crates/agent, unit tests).
+.
 
 | Test | Result |
 | --- | --- |
@@ -35,9 +35,9 @@ The assistant's protocol and settings (crates/agent, unit tests).
 | Definitions are well formed | passed |
 | Inputs are checked | passed |
 
-### Engine, small parts
+### unittests src/lib.rs (target/release/build/rogeha-core/b5c25e6be99f842d/out/rogeha_core-b5c25e6be99f842d)
 
-Dates, signature encoding, font names (crates/core, unit tests).
+.
 
 | Test | Result |
 | --- | --- |
@@ -50,7 +50,7 @@ Dates, signature encoding, font names (crates/core, unit tests).
 | The closest installed face is tried first | passed |
 | The standard fonts stay built in | passed |
 
-### tests/damaged.rs (target/release/deps/damaged-893dedd83c523bdc)
+### tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783)
 
 .
 
@@ -58,7 +58,7 @@ Dates, signature encoding, font names (crates/core, unit tests).
 | --- | --- |
 | An outline entry without a title is read not fatal | passed |
 
-### tests/ec_signatures.rs (target/release/deps/ec_signatures-7d86af6dd0efec3d)
+### tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75)
 
 .
 
@@ -106,9 +106,9 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The strongest setting reduces pictures the others leave | passed |
 | Trimming fonts leaves every page looking the same | passed |
 
-### Reader
+### unittests src/main.rs (target/release/build/rogeha-reader/cdd719a7059f7d81/out/rogeha_reader-cdd719a7059f7d81)
 
-Page store, printing, dark pages, the assistant's citations, page layout (crates/app, unit tests).
+.
 
 | Test | Result |
 | --- | --- |
@@ -140,6 +140,42 @@ Page store, printing, dark pages, the assistant's citations, page layout (crates
 | Shortcuts are written the way the system names them | passed |
 | Spreads pair pages the way a magazine does | passed |
 | Only the store package counts as the store app | passed |
+| A click finds the topmost comment on its page | passed |
+| A long comment is cut to one short paragraph | passed |
+| The list has a row per comment | passed |
+| Paging stops at the first and last page | passed |
+| A point on a zoomed page is found in page points and kept on the page | passed |
+| Only the dont save button throws changes away | passed |
+| A place found is marked where it is on the zoomed page | passed |
+| Next and previous go round the ends | passed |
+| The count reads naturally | passed |
+| The first place is the one on or after the current page | passed |
+| A click finds the topmost field that can be filled | passed |
+| Tab goes through the text fields only | passed |
+| Typed letters fit the field | passed |
+| A column wider than the window widens the view | passed |
+| An anchor stays on the same spot of its page after a zoom | passed |
+| Fit width fills the window inside the padding | passed |
+| Pages fitted to the width are never wider than the window | passed |
+| Pages stack in one centred column | passed |
+| The page at a height and the pages in a band | passed |
+| Thumbnails fit the sidebar and leave room for page numbers | passed |
+| Zoom steps go to the next round value | passed |
+| A file reached through a link is the same file | passed |
+| A place reads back as written | passed |
+| Places the egui window wrote are read | passed |
+| The latest place goes to the top once | passed |
+| A list that starts deep still has its top | passed |
+| Headings nest under the last heading one level up | passed |
+| The saved sidebar reads back as it was saved | passed |
+| A box is moved back onto the page | passed |
+| A new box is centred where clicked and stays on the page | passed |
+| A press on the corner resizes and inside moves | passed |
+| Drawn strokes fit their own box | passed |
+| Previews keep their shape | passed |
+| Resizing keeps the shape and the page | passed |
+| Saved signatures are shown on white | passed |
+| Recent files of the same name show their folders | passed |
 | Blending keeps white white and hits the endpoints | passed |
 | Appkit defaults on the command line are not files | passed |
 
@@ -228,6 +264,7 @@ each line says which build it was done on.
 | The Mac app, step 6d, on the Mac mini | Full clone built and tested; `tools/bundle-mac.sh`; the one-page test form opened with `open -a`; driven by hand through computer use in the background | 1.1.97 | No warnings; all tests pass. Tools > Sign… showed the sheet with Draw, Type and Picture. Type "A. Lovelace" previewed in the signature typeface; Place on Page, a click on the page, a drag moved it and the corner handle resized it, kept inside the page. Found: the Apply Signature and Cancel buttons under the signature were in the accessibility tree but not drawn; from 1.1.98 they sit on a small panel of their own |
 | The Mac app, step 6d, the buttons fix | The same, on 1.1.98 | 1.1.98 | No warnings. The panel with Apply Signature and Cancel showed under the signature; Escape cancelled placing. Typed in black ink, placed and applied with Return; Edit > Undo took it away and Redo brought it back; File > Save. The saved file (3693 bytes, one incremental save) drawn to a picture shows "A. Lovelace" where it was put. The sheet then listed the two remembered signatures, newest first; one used from the list, one removed with Remove. Found: the saved signatures were blue ink on a dark button, hard to see, and Choose Picture… opened in the Documents folder; from 1.1.99 they are on white and the panel starts in the document's folder. Nothing from the reader in the system log |
 | The Mac app, step 6d, picture mode | The same, on 1.1.99 | 1.1.99 | No warnings; all 112 tests pass (66 in the reader). The saved signature showed on white. Picture: Choose Picture… opened in the document's folder with only pictures choosable; a picture of a page was taken, its paper removed, placed and applied, without being remembered |
+| The Mac app, packaging (`.icns` icon, sandbox entitlements, hardened-runtime signing, `.dmg`) | `tools/bundle-mac.sh --sandbox --dmg`, `codesign --verify --deep --strict`, `codesign -d --entitlements -`, and `cargo test --release` on the Mac mini | 1.1.102 | `AppIcon.icns` (109 KB) generated and bundled; sandbox entitlements verified; `codesign --verify --deep --strict` passed; `Rogeha-Reader-1.1.101.dmg` (11 MB) created; all 112 tests pass |
 
 ## Measurements
 
