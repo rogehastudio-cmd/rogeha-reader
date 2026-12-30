@@ -41,6 +41,7 @@ use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
 use super::places::{self, Place};
+use super::print;
 use super::sidebar::{self, Mode, Sidebar};
 use super::{message, ns};
 
@@ -515,7 +516,7 @@ fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
 }
 
 /// A thumbnail (one 0x00RRGGBB number per pixel) as a Core Graphics image.
-fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
+pub(super) fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
     if image.pixels.len() < image.width * image.height {
         return None;
     }
@@ -942,6 +943,11 @@ define_class!(
             edit::save_as(self.ivars().id);
         }
 
+        #[unsafe(method(printDocument:))]
+        fn print_document(&self, _sender: Option<&AnyObject>) {
+            print::show(self.ivars().id);
+        }
+
         #[unsafe(method(highlightText:))]
         fn highlight_text(&self, _sender: Option<&AnyObject>) {
             edit::mark(self.ivars().id, MarkupKind::Highlight);
@@ -1040,6 +1046,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     }
     if sel == sel!(saveDocumentAs:) {
         return edit::is_pdf(id);
+    }
+    if sel == sel!(printDocument:) {
+        return print::can_print(id);
     }
     if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) || sel == sel!(commentOnSelectedText:) {
         return edit::can_mark(id);
