@@ -8,6 +8,7 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod assistant;
 mod comments;
 mod document;
 mod dsign;
@@ -376,6 +377,8 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Black Out (Redact)\u{2026}", Some(sel!(showRedactPanel:)), "", cmd),
             ("Compress PDF\u{2026}", Some(sel!(showCompressSheet:)), "", cmd),
             ("Recognize Text (OCR)\u{2026}", Some(sel!(showOcrSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Assistant", Some(sel!(toggleAssistant:)), "a", opt_cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),

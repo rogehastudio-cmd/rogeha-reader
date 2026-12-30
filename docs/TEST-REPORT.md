@@ -6,10 +6,10 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.102 (commit `5e6685e`, plus changes not yet committed) |
+| Version tested | 1.1.102 (commit `efd24ed`, plus changes not yet committed) |
 | Date | 30 December 2026 |
 | Command | `cargo test --release` |
-| Result | **All 134 automated tests passed** |
+| Result | **All 138 automated tests passed** |
 
 The version above is the build the tests ran on. Committing this report adds one to the build number.
 
@@ -22,8 +22,8 @@ The version above is the build the tests ran on. Committing this report adds one
 | tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783) | 1 | 1 | 0 |
 | tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2) | 88 | 88 | 0 |
-| **All** | **134** | **134** | **0** |
+| unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2) | 92 | 92 | 0 |
+| **All** | **138** | **138** | **0** |
 
 ### unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b)
 
@@ -140,6 +140,10 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | Shortcuts are written the way the system names them | passed |
 | Spreads pair pages the way a magazine does | passed |
 | Only the store package counts as the store app | passed |
+| Format context includes document page and selection | passed |
+| Page list validates bounds and converts to zero based | passed |
+| Search summary groups matches by page | passed |
+| Transcript renders entries in order | passed |
 | A click finds the topmost comment on its page | passed |
 | A long comment is cut to one short paragraph | passed |
 | The list has a row per comment | passed |
@@ -290,6 +294,7 @@ each line says which build it was done on.
 | The Mac app, page operations and combining PDFs | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/pages.rs` or `mac/sidebar.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 117 tests pass (71 in the reader, including 5 new Mac page-operations unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, document tools (Black out, Compress PDF, OCR) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 121 tests pass (75 in the reader, including 9 new Mac tests for redact, compress and OCR); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, native printing (`File > Print…`, ⌘P) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/print.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 115 tests pass (69 in the reader, including 3 new Mac printing unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, AI Assistant (`Tools > Assistant`, ⌥⌘A) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/assistant.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 116 tests pass (70 in the reader, including 4 new Mac assistant unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 
 ## Measurements
 
@@ -322,8 +327,8 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - "Make default viewer" from the Store package.
 - macOS: the Mac app (1.1.102) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
   recent files with their places, opens documents as tabs, selects text, marks it, has notes and comments
-  with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, organises pages (rotate, reorder, delete, insert PDFs), has Black out (redact), Compress PDF and Recognize Text (OCR), prints through macOS's native Print sheet (`⌘P`), undoes
-  and saves. The assistant is not in it yet. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
+  with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, organises pages (rotate, reorder, delete, insert PDFs), has Black out (redact), Compress PDF and Recognize Text (OCR), prints through macOS's native Print sheet (`⌘P`), has the AI Assistant (`⌥⌘A`) talking to `rogeha-agent`, undoes
+  and saves. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
   Find with its marks on the pages, Copy (the computer-use tools leave the pasteboard alone), Save As…,
   Don't Save in the closing sheet, quitting with unsaved changes, Escape and ⌫ for comments, and the
   comments list with VoiceOver (it is drawn, not a table, so VoiceOver does not read it yet). For forms:
@@ -337,7 +342,9 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
   and Insert Pages from File on screen. For Black out, Compress PDF
   and OCR: dragging/removing redaction boxes, Mark everywhere, compressing a scan with Cancel, and downloading
   OCR language data + recognizing a scan on screen. For printing: opening
-  the macOS Print sheet, Save as PDF, and printing on a physical printer. Linux builds
+  the macOS Print sheet, Save as PDF, and printing on a physical printer. For the assistant:
+  opening the panel, saving an API key in Keychain, streaming a live reply, and answering a tool approval alert
+  on screen. Linux builds
   and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build

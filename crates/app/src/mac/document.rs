@@ -34,6 +34,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL};
 use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
 
+use super::assistant::{self, Assistant};
 use super::comments::{self, Comments};
 use super::dsign::{self, Digital};
 use super::forms::{self, Forms};
@@ -96,6 +97,7 @@ pub(super) struct Document {
     pub(super) pages: Pages,
     pub(super) redact: Redact,
     pub(super) tools: Tools,
+    pub(super) assistant: Assistant,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -711,6 +713,7 @@ define_class!(
             dsign::closing(self.ivars().id);
             redact::closing(self.ivars().id);
             tools::closing(self.ivars().id);
+            assistant::closing(self.ivars().id);
             closed(self.ivars().id);
         }
     }
@@ -1077,6 +1080,65 @@ define_class!(
             dsign::create_cert(self.ivars().id);
         }
 
+        /// Tools > Assistant (`assistant.rs`).
+        #[unsafe(method(toggleAssistant:))]
+        fn toggle_assistant(&self, _sender: Option<&AnyObject>) {
+            assistant::toggle(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantToggleSettings:))]
+        fn assistant_toggle_settings(&self, _sender: Option<&AnyObject>) {
+            assistant::toggle_settings(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantNewChat:))]
+        fn assistant_new_chat(&self, _sender: Option<&AnyObject>) {
+            assistant::new_chat(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantSummarize:))]
+        fn assistant_summarize(&self, _sender: Option<&AnyObject>) {
+            assistant::ask(self.ivars().id, "Summarize this document.".into());
+        }
+
+        #[unsafe(method(assistantExplain:))]
+        fn assistant_explain(&self, _sender: Option<&AnyObject>) {
+            assistant::ask(self.ivars().id, "Explain the page I am looking at in simple terms.".into());
+        }
+
+        #[unsafe(method(assistantTranslate:))]
+        fn assistant_translate(&self, _sender: Option<&AnyObject>) {
+            assistant::ask(
+                self.ivars().id,
+                "Translate the page I am looking at into English. Give only the translation.".into(),
+            );
+        }
+
+        #[unsafe(method(assistantSend:))]
+        fn assistant_send(&self, _sender: Option<&AnyObject>) {
+            assistant::send_input(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantSendOrStop:))]
+        fn assistant_send_or_stop(&self, _sender: Option<&AnyObject>) {
+            assistant::send_or_stop(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantProviderChanged:))]
+        fn assistant_provider_changed(&self, _sender: Option<&AnyObject>) {
+            assistant::provider_changed(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantSaveSettings:))]
+        fn assistant_save_settings(&self, _sender: Option<&AnyObject>) {
+            assistant::save_settings(self.ivars().id, false);
+        }
+
+        #[unsafe(method(assistantRemoveKey:))]
+        fn assistant_remove_key(&self, _sender: Option<&AnyObject>) {
+            assistant::save_settings(self.ivars().id, true);
+        }
+
         /// A choice in a form's dropdown menu (`forms.rs`).
         #[unsafe(method(formChoice:))]
         fn form_choice(&self, sender: Option<&AnyObject>) {
@@ -1284,6 +1346,10 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(showSignSheet:) {
         return sign::can_sign(id);
     }
+    if sel == sel!(toggleAssistant:) {
+        item.setState(if assistant::is_open(id) { NSControlStateValueOn } else { NSControlStateValueOff });
+        return with(id, |d| d.info.is_some()).unwrap_or(false);
+    }
     if sel == sel!(showRedactPanel:)
         || sel == sel!(showCompressSheet:)
         || sel == sel!(showOcrSheet:)
@@ -1447,6 +1513,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         pages: Pages::default(),
         redact: Redact::default(),
         tools: Tools::default(),
+        assistant: Assistant::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1559,6 +1626,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             comments::opened(d);
             forms::opened(d);
             dsign::opened(d);
+            assistant::edit_outcome(d, Ok(()));
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
                 if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
@@ -1594,7 +1662,12 @@ fn handle(d: &mut Document, event: Event) -> After {
                 }
             }
         }
-        Event::SearchResults { query, hits } => find::results(d, query, hits),
+        Event::SearchResults { query, hits } => {
+            if !assistant::search_done(d, &hits) {
+                find::results(d, query, hits);
+            }
+        }
+        Event::PagesText(result) => assistant::pages_text(d, result),
         Event::Selection { page, seq, selection } => edit::selected(d, page, seq, selection),
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
@@ -1629,6 +1702,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             return After::SaveFailed(text);
         }
         Event::Error(text) => {
+            assistant::edit_outcome(d, Err(&text));
             if !redact::error(d, &text) && !dsign::error(d, &text) {
                 d.window.setSubtitle(&ns(&text));
             }
