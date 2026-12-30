@@ -8,6 +8,7 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod about;
 mod assistant;
 mod comments;
 mod document;
@@ -22,6 +23,9 @@ mod print;
 mod redact;
 mod sidebar;
 mod sign;
+mod statusbar;
+mod studio;
+mod toolbar;
 mod tools;
 
 use std::cell::RefCell;
@@ -145,6 +149,12 @@ define_class!(
         fn open_document(&self, _sender: Option<&AnyObject>) {
             choose_and_open();
         }
+
+        #[unsafe(method(showAboutWindow:))]
+        fn show_about_window(&self, _sender: Option<&AnyObject>) {
+            about::show(self.mtm());
+            document::sync_all_toolbars();
+        }
     }
 );
 
@@ -226,7 +236,7 @@ fn fill_recent(mtm: MainThreadMarker, menu: &NSMenu) {
 
 /// The file names for Open Recent; two files of the same name also show their folders, as Finder's
 /// own recent items do.
-fn recent_titles(paths: &[PathBuf]) -> Vec<String> {
+pub(super) fn recent_titles(paths: &[PathBuf]) -> Vec<String> {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
     paths
         .iter()
@@ -280,7 +290,7 @@ fn reopen_windows(mtm: MainThreadMarker) {
 }
 
 /// Shows the open panel and opens what was chosen, each file in its own window.
-fn choose_and_open() {
+pub(super) fn choose_and_open() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseDirectories(false);
@@ -331,7 +341,7 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
     let (up, down) = ("\u{F700}", "\u{F701}");
     let menus: [(&str, Vec<MenuEntry>); 7] = [
         (name, vec![
-            (leak(about), Some(sel!(orderFrontStandardAboutPanel:)), "", cmd),
+            (leak(about), Some(sel!(showAboutWindow:)), "", cmd),
             ("-", None, "", cmd),
             (leak(hide), Some(sel!(hide:)), "h", cmd),
             ("Hide Others", Some(sel!(hideOtherApplications:)), "h", opt_cmd),
@@ -373,6 +383,7 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("Actual Size", Some(sel!(zoomToActualSize:)), "0", cmd),
             ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
+            ("Zoom to Fit Page", Some(sel!(zoomToFitPage:)), "0", opt_cmd),
             ("Zoom In", Some(sel!(zoomIn:)), "=", cmd),
             ("Zoom Out", Some(sel!(zoomOut:)), "-", cmd),
             ("-", None, "", cmd),
@@ -380,6 +391,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Dark Pages", Some(sel!(toggleDarkPages:)), "d", opt_cmd),
         ]),
         ("Go", vec![
+            ("Back", Some(sel!(goBack:)), "[", cmd),
+            ("Forward", Some(sel!(goForward:)), "]", cmd),
+            ("-", None, "", cmd),
             ("Previous Page", Some(sel!(previousPage:)), up, opt_cmd),
             ("Next Page", Some(sel!(nextPage:)), down, opt_cmd),
             ("-", None, "", cmd),
@@ -464,6 +478,7 @@ fn leak(text: String) -> &'static str {
 /// Runs the Mac app until it quits. `files` come from the command line.
 pub fn run(files: Vec<PathBuf>) {
     let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
+    studio::register_fonts();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = Delegate::new(mtm);

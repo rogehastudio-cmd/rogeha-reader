@@ -57,14 +57,22 @@ pub fn layout(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
     Layout { zoom, pages, width, height, gap: GAP }
 }
 
-/// Pairs pages into spreads: for 3+ pages, cover page 0 stands alone followed by `(1, 2)`,
-/// `(3, 4)`, …; for 1–2 pages, they sit together on one row.
-pub fn spreads(count: usize) -> Vec<(usize, Option<usize>)> {
+/// Pairs pages into spreads:
+/// - `cover_alone == false`: `(0, 1), (2, 3), …` (Two pages)
+/// - `cover_alone == true`: for 3+ pages, cover page 0 stands alone followed by `(1, 2)`,
+///   `(3, 4)`, …; for 1–2 pages, they sit together on one row.
+pub fn spreads_mode(count: usize, cover_alone: bool) -> Vec<(usize, Option<usize>)> {
     if count == 0 {
         return Vec::new();
     }
-    if count <= 2 {
-        return vec![(0, (count == 2).then_some(1))];
+    if !cover_alone || count <= 2 {
+        let mut out = Vec::with_capacity(count.div_ceil(2));
+        let mut i = 0;
+        while i < count {
+            out.push((i, (i + 1 < count).then_some(i + 1)));
+            i += 2;
+        }
+        return out;
     }
     let mut out = vec![(0, None)];
     let mut i = 1;
@@ -77,8 +85,8 @@ pub fn spreads(count: usize) -> Vec<(usize, Option<usize>)> {
 
 /// Two-page spread layout: paired pages sit side by side centred in the window, with `GAP`
 /// between them and between rows.
-pub fn layout_two_page(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
-    let rows = spreads(sizes.len());
+pub fn layout_spreads(sizes: &[(f32, f32)], zoom: f64, view_width: f64, cover_alone: bool) -> Layout {
+    let rows = spreads_mode(sizes.len(), cover_alone);
     let widest = rows
         .iter()
         .map(|&(a, b)| match b {
@@ -112,9 +120,14 @@ pub fn layout_two_page(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layo
     Layout { zoom, pages, width, height, gap: GAP }
 }
 
+#[cfg(test)]
+pub fn layout_two_page(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
+    layout_spreads(sizes, zoom, view_width, true)
+}
+
 /// The zoom at which the widest two-page spread fills a window `view_width` points wide.
-pub fn fit_width_two_page(sizes: &[(f32, f32)], view_width: f64) -> f64 {
-    let rows = spreads(sizes.len());
+pub fn fit_width_spreads(sizes: &[(f32, f32)], view_width: f64, cover_alone: bool) -> f64 {
+    let rows = spreads_mode(sizes.len(), cover_alone);
     let mut best = MAX_ZOOM;
     let mut any = false;
     for (a, b) in rows {
@@ -132,6 +145,11 @@ pub fn fit_width_two_page(sizes: &[(f32, f32)], view_width: f64) -> f64 {
         return 1.0;
     }
     best.clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+#[cfg(test)]
+pub fn fit_width_two_page(sizes: &[(f32, f32)], view_width: f64) -> f64 {
+    fit_width_spreads(sizes, view_width, true)
 }
 
 /// Space around the column of thumbnails in the sidebar, in points.
@@ -168,6 +186,44 @@ pub fn fit_width(sizes: &[(f32, f32)], view_width: f64) -> f64 {
         return 1.0;
     }
     ((view_width - 2.0 * PAD) / widest).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+/// The zoom at which the current page (or spread row) fits completely in `(view_width, view_height)`.
+pub fn fit_page(
+    sizes: &[(f32, f32)],
+    current_page: usize,
+    view_width: f64,
+    view_height: f64,
+    spread: Option<bool>,
+) -> f64 {
+    if sizes.is_empty() || view_width <= 0.0 || view_height <= 0.0 {
+        return 1.0;
+    }
+    let current = current_page.min(sizes.len() - 1);
+    let (row_w, row_h, extra_w) = match spread {
+        None => (sizes[current].0 as f64, sizes[current].1 as f64, 0.0),
+        Some(cover_alone) => {
+            let rows = spreads_mode(sizes.len(), cover_alone);
+            let (a, b) = rows
+                .into_iter()
+                .find(|&(a, b)| a == current || b == Some(current))
+                .unwrap_or((current, None));
+            match b {
+                Some(b) => (
+                    sizes[a].0 as f64 + sizes[b].0 as f64,
+                    (sizes[a].1 as f64).max(sizes[b].1 as f64),
+                    GAP,
+                ),
+                None => (sizes[a].0 as f64, sizes[a].1 as f64, 0.0),
+            }
+        }
+    };
+    if row_w <= 0.0 || row_h <= 0.0 {
+        return 1.0;
+    }
+    let zw = (view_width - 2.0 * PAD - extra_w) / row_w;
+    let zh = (view_height - 2.0 * PAD) / row_h;
+    zw.min(zh).clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
 /// The next zoom step up or down from `zoom`.
@@ -324,5 +380,14 @@ mod tests {
         let z = fit_width_two_page(&[A4, A4, A4], 1240.0);
         let fitted = layout_two_page(&[A4, A4, A4], z, 1240.0);
         assert_eq!(fitted.width, 1240.0);
+
+        // Spread without cover alone puts pages 0 and 1 together on the first row.
+        let s = layout_spreads(&[A4, A4, A4], 1.0, 1400.0, false);
+        assert_eq!(s.pages[0].y, s.pages[1].y);
+        assert!(s.pages[2].y > s.pages[0].y);
+
+        // Fit page scales a tall A4 sheet into the viewport height.
+        let fp = fit_page(&[A4], 0, 1000.0, 842.0 + 2.0 * PAD, None);
+        assert!((fp - 1.0).abs() < 1e-9);
     }
 }

@@ -122,148 +122,187 @@ pub fn menu_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     response
 }
 
+/// Vector drawing sink on the 24-unit icon grid, shared by egui and AppKit so Windows and macOS
+/// draw the exact same Rogeha Studio icons.
+pub trait IconCanvas {
+    fn polyline(&mut self, points: &[(f32, f32)], closed: bool);
+    fn circle(&mut self, x: f32, y: f32, r: f32);
+    fn dot(&mut self, x: f32, y: f32, r: f32);
+}
+
+/// The design system's `chevron-down.svg` on the 24-unit grid.
+pub const CHEVRON_DOWN: [(f32, f32); 3] = [(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)];
+
+struct EguiCanvas<'a> {
+    painter: &'a egui::Painter,
+    centre: Pos2,
+    unit: f32,
+    stroke: Stroke,
+    ink: Color32,
+}
+
+impl EguiCanvas<'_> {
+    fn at(&self, x: f32, y: f32) -> Pos2 {
+        self.centre + Vec2::new(x - 12.0, y - 12.0) * self.unit
+    }
+}
+
+impl IconCanvas for EguiCanvas<'_> {
+    fn polyline(&mut self, points: &[(f32, f32)], closed: bool) {
+        let pts: Vec<Pos2> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
+        if closed {
+            self.painter.add(Shape::closed_line(pts, self.stroke));
+        } else {
+            self.painter.add(Shape::line(pts, self.stroke));
+        }
+    }
+
+    fn circle(&mut self, x: f32, y: f32, r: f32) {
+        self.painter.circle_stroke(self.at(x, y), r * self.unit, self.stroke);
+    }
+
+    fn dot(&mut self, x: f32, y: f32, r: f32) {
+        self.painter.circle_filled(self.at(x, y), r * self.unit, self.ink);
+    }
+}
+
 fn draw(ui: &Ui, icon: Icon, centre: Pos2, ink: Color32) {
     let unit = ICON / 24.0;
     let stroke = Stroke::new(1.75 * unit, ink);
-    // A point on the 24-unit grid, in screen coordinates.
-    let at = |x: f32, y: f32| centre + Vec2::new(x - 12.0, y - 12.0) * unit;
-    let painter = ui.painter();
-    let line = |points: &[(f32, f32)]| {
-        painter.add(Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
-    };
-    let closed = |points: &[(f32, f32)]| {
-        painter.add(Shape::closed_line(points.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
-    };
-    let circle = |x: f32, y: f32, r: f32| {
-        painter.circle_stroke(at(x, y), r * unit, stroke);
-    };
-    // The design system's magnifier (`search.svg`): circle at 10.5 with a handle to 21.
-    let magnifier = || {
-        circle(10.5, 10.5, 6.5);
-        line(&[(15.4, 15.4), (21.0, 21.0)]);
+    let mut canvas = EguiCanvas { painter: ui.painter(), centre, unit, stroke, ink };
+    stroke_icon(icon, &mut canvas);
+}
+
+/// Emits the icon's strokes on the 24-unit grid into `canvas`.
+pub fn stroke_icon(icon: Icon, canvas: &mut impl IconCanvas) {
+    let magnifier = |canvas: &mut dyn IconCanvas| {
+        canvas.circle(10.5, 10.5, 6.5);
+        canvas.polyline(&[(15.4, 15.4), (21.0, 21.0)], false);
     };
 
     match icon {
         Icon::Open => {
             // A folder.
-            closed(&[(3.0, 6.0), (9.0, 6.0), (11.5, 9.0), (21.0, 9.0), (21.0, 19.0), (3.0, 19.0)]);
+            canvas.polyline(&[(3.0, 6.0), (9.0, 6.0), (11.5, 9.0), (21.0, 9.0), (21.0, 19.0), (3.0, 19.0)], true);
         }
         Icon::Save => {
             // A disk: outline, label slot at the top, shutter at the bottom.
-            closed(&[(4.0, 4.0), (16.5, 4.0), (20.0, 7.5), (20.0, 20.0), (4.0, 20.0)]);
-            line(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)]);
-            line(&[(8.0, 20.0), (8.0, 14.0), (16.0, 14.0), (16.0, 20.0)]);
+            canvas.polyline(&[(4.0, 4.0), (16.5, 4.0), (20.0, 7.5), (20.0, 20.0), (4.0, 20.0)], true);
+            canvas.polyline(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)], false);
+            canvas.polyline(&[(8.0, 20.0), (8.0, 14.0), (16.0, 14.0), (16.0, 20.0)], false);
         }
         Icon::SaveAs => {
             // The disk with its corner opened for a plus: "save another copy".
-            line(&[(12.5, 20.0), (4.0, 20.0), (4.0, 4.0), (16.5, 4.0), (20.0, 7.5), (20.0, 12.5)]);
-            line(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)]);
-            line(&[(18.0, 15.0), (18.0, 21.0)]);
-            line(&[(15.0, 18.0), (21.0, 18.0)]);
+            canvas.polyline(&[(12.5, 20.0), (4.0, 20.0), (4.0, 4.0), (16.5, 4.0), (20.0, 7.5), (20.0, 12.5)], false);
+            canvas.polyline(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)], false);
+            canvas.polyline(&[(18.0, 15.0), (18.0, 21.0)], false);
+            canvas.polyline(&[(15.0, 18.0), (21.0, 18.0)], false);
         }
         Icon::Undo | Icon::Redo => {
             // A straight arrow that comes back out of a U-turn: pointing left for undo,
             // right for redo. (The rotate icons are circles; these are deliberately not.)
             let flip = |x: f32| if matches!(icon, Icon::Redo) { 24.0 - x } else { x };
-            line(&[(flip(8.5), 4.5), (flip(4.0), 9.0), (flip(8.5), 13.5)]);
-            let mut path = vec![at(flip(4.0), 9.0), at(flip(14.5), 9.0)];
+            canvas.polyline(&[(flip(8.5), 4.5), (flip(4.0), 9.0), (flip(8.5), 13.5)], false);
+            let mut path = vec![(flip(4.0), 9.0), (flip(14.5), 9.0)];
             // Half a circle of radius 5 around (14.5, 14), from its top round to its bottom.
             path.extend((1..=12).map(|i| {
                 let angle = -PI / 2.0 + PI * i as f32 / 12.0;
-                at(flip(14.5 + 5.0 * angle.cos()), 14.0 + 5.0 * angle.sin())
+                (flip(14.5 + 5.0 * angle.cos()), 14.0 + 5.0 * angle.sin())
             }));
-            path.push(at(flip(9.5), 19.0));
-            painter.add(Shape::line(path, stroke));
+            path.push((flip(9.5), 19.0));
+            canvas.polyline(&path, false);
         }
         Icon::Print => {
             // A printer: paper going in at the top, the body, the printed sheet coming out.
-            line(&[(7.0, 8.0), (7.0, 3.5), (17.0, 3.5), (17.0, 8.0)]);
-            line(&[(7.0, 17.0), (3.5, 17.0), (3.5, 8.0), (20.5, 8.0), (20.5, 17.0), (17.0, 17.0)]);
-            closed(&[(7.0, 13.5), (17.0, 13.5), (17.0, 20.5), (7.0, 20.5)]);
+            canvas.polyline(&[(7.0, 8.0), (7.0, 3.5), (17.0, 3.5), (17.0, 8.0)], false);
+            canvas.polyline(&[(7.0, 17.0), (3.5, 17.0), (3.5, 8.0), (20.5, 8.0), (20.5, 17.0), (17.0, 17.0)], false);
+            canvas.polyline(&[(7.0, 13.5), (17.0, 13.5), (17.0, 20.5), (7.0, 20.5)], true);
         }
         Icon::Outline => {
             // A table of contents: three entries, the lower two indented.
-            line(&[(4.0, 6.0), (20.0, 6.0)]);
-            line(&[(8.0, 12.0), (20.0, 12.0)]);
-            line(&[(8.0, 18.0), (20.0, 18.0)]);
-            painter.circle_filled(at(4.3, 12.0), 0.9 * unit, ink);
-            painter.circle_filled(at(4.3, 18.0), 0.9 * unit, ink);
+            canvas.polyline(&[(4.0, 6.0), (20.0, 6.0)], false);
+            canvas.polyline(&[(8.0, 12.0), (20.0, 12.0)], false);
+            canvas.polyline(&[(8.0, 18.0), (20.0, 18.0)], false);
+            canvas.dot(4.3, 12.0, 0.9);
+            canvas.dot(4.3, 18.0, 0.9);
         }
         Icon::ZoomOut => {
-            magnifier();
-            line(&[(7.5, 10.5), (13.5, 10.5)]);
+            magnifier(canvas);
+            canvas.polyline(&[(7.5, 10.5), (13.5, 10.5)], false);
         }
         Icon::ZoomIn => {
-            magnifier();
-            line(&[(7.5, 10.5), (13.5, 10.5)]);
-            line(&[(10.5, 7.5), (10.5, 13.5)]);
+            magnifier(canvas);
+            canvas.polyline(&[(7.5, 10.5), (13.5, 10.5)], false);
+            canvas.polyline(&[(10.5, 7.5), (10.5, 13.5)], false);
         }
         Icon::FitWidth => {
             // Two walls with a double-headed arrow between them.
-            line(&[(3.0, 5.0), (3.0, 19.0)]);
-            line(&[(21.0, 5.0), (21.0, 19.0)]);
-            line(&[(6.5, 12.0), (17.5, 12.0)]);
-            line(&[(9.5, 9.0), (6.5, 12.0), (9.5, 15.0)]);
-            line(&[(14.5, 9.0), (17.5, 12.0), (14.5, 15.0)]);
+            canvas.polyline(&[(3.0, 5.0), (3.0, 19.0)], false);
+            canvas.polyline(&[(21.0, 5.0), (21.0, 19.0)], false);
+            canvas.polyline(&[(6.5, 12.0), (17.5, 12.0)], false);
+            canvas.polyline(&[(9.5, 9.0), (6.5, 12.0), (9.5, 15.0)], false);
+            canvas.polyline(&[(14.5, 9.0), (17.5, 12.0), (14.5, 15.0)], false);
         }
         Icon::FitPage => {
             // A page held by four frame corners.
-            closed(&[(8.0, 6.5), (16.0, 6.5), (16.0, 17.5), (8.0, 17.5)]);
-            line(&[(3.0, 7.0), (3.0, 3.0), (7.0, 3.0)]);
-            line(&[(17.0, 3.0), (21.0, 3.0), (21.0, 7.0)]);
-            line(&[(21.0, 17.0), (21.0, 21.0), (17.0, 21.0)]);
-            line(&[(7.0, 21.0), (3.0, 21.0), (3.0, 17.0)]);
+            canvas.polyline(&[(8.0, 6.5), (16.0, 6.5), (16.0, 17.5), (8.0, 17.5)], true);
+            canvas.polyline(&[(3.0, 7.0), (3.0, 3.0), (7.0, 3.0)], false);
+            canvas.polyline(&[(17.0, 3.0), (21.0, 3.0), (21.0, 7.0)], false);
+            canvas.polyline(&[(21.0, 17.0), (21.0, 21.0), (17.0, 21.0)], false);
+            canvas.polyline(&[(7.0, 21.0), (3.0, 21.0), (3.0, 17.0)], false);
         }
         Icon::RotateLeft | Icon::RotateRight => {
             // Three quarters of a circle with an arrow head at the open end.
             let mirror = if matches!(icon, Icon::RotateLeft) { -1.0 } else { 1.0 };
             let radius = 7.0;
-            let arc: Vec<Pos2> = (0..=30)
+            let arc: Vec<(f32, f32)> = (0..=30)
                 .map(|i| {
                     // Clockwise for "right" (screen y points down): from the right side round
                     // the bottom and the left up to the top, where the arrow head sits.
                     let angle = (i as f32 / 30.0) * 1.5 * PI;
-                    at(12.0 + mirror * radius * angle.cos(), 13.0 + radius * angle.sin())
+                    (12.0 + mirror * radius * angle.cos(), 13.0 + radius * angle.sin())
                 })
                 .collect();
-            painter.add(Shape::line(arc, stroke));
+            canvas.polyline(&arc, false);
             // The arc ends at the top; the arrow head there points along the turn.
             let (x, y) = (12.0, 6.0);
-            line(&[(x - mirror * 3.5, y - 3.5), (x + mirror * 0.5, y), (x - mirror * 3.5, y + 3.5)]);
+            canvas.polyline(&[(x - mirror * 3.5, y - 3.5), (x + mirror * 0.5, y), (x - mirror * 3.5, y + 3.5)], false);
         }
         Icon::Pages => {
             // Two sheets, one behind the other.
-            closed(&[(4.5, 7.5), (15.5, 7.5), (15.5, 21.0), (4.5, 21.0)]);
-            line(&[(8.5, 7.5), (8.5, 3.0), (19.5, 3.0), (19.5, 16.5), (15.5, 16.5)]);
+            canvas.polyline(&[(4.5, 7.5), (15.5, 7.5), (15.5, 21.0), (4.5, 21.0)], true);
+            canvas.polyline(&[(8.5, 7.5), (8.5, 3.0), (19.5, 3.0), (19.5, 16.5), (15.5, 16.5)], false);
         }
         Icon::Sign => {
             // A pen and the line to sign on.
-            closed(&[(15.0, 3.5), (19.5, 8.0), (9.0, 18.5), (4.0, 19.0), (4.5, 14.0)]);
-            line(&[(12.5, 6.0), (17.0, 10.5)]);
-            line(&[(13.0, 21.0), (21.0, 21.0)]);
+            canvas.polyline(&[(15.0, 3.5), (19.5, 8.0), (9.0, 18.5), (4.0, 19.0), (4.5, 14.0)], true);
+            canvas.polyline(&[(12.5, 6.0), (17.0, 10.5)], false);
+            canvas.polyline(&[(13.0, 21.0), (21.0, 21.0)], false);
         }
         Icon::Comments => {
             // A speech bubble.
-            closed(&[(4.0, 4.5), (20.0, 4.5), (20.0, 16.0), (12.0, 16.0), (7.5, 20.5), (7.5, 16.0), (4.0, 16.0)]);
+            canvas.polyline(&[(4.0, 4.5), (20.0, 4.5), (20.0, 16.0), (12.0, 16.0), (7.5, 20.5), (7.5, 16.0), (4.0, 16.0)], true);
         }
-        Icon::Find => magnifier(),
+        Icon::Find => {
+            magnifier(canvas);
+        }
         Icon::Assistant => {
             // Two four-point stars: the usual mark for an AI assistant.
-            closed(&[(10.0, 4.0), (12.0, 11.0), (19.0, 13.0), (12.0, 15.0), (10.0, 22.0), (8.0, 15.0), (1.0, 13.0), (8.0, 11.0)]);
-            closed(&[(19.0, 2.0), (20.0, 4.5), (22.5, 5.5), (20.0, 6.5), (19.0, 9.0), (18.0, 6.5), (15.5, 5.5), (18.0, 4.5)]);
+            canvas.polyline(&[(10.0, 4.0), (12.0, 11.0), (19.0, 13.0), (12.0, 15.0), (10.0, 22.0), (8.0, 15.0), (1.0, 13.0), (8.0, 11.0)], true);
+            canvas.polyline(&[(19.0, 2.0), (20.0, 4.5), (22.5, 5.5), (20.0, 6.5), (19.0, 9.0), (18.0, 6.5), (15.5, 5.5), (18.0, 4.5)], true);
         }
         Icon::Features => {
             // Four cards, as on the feature overview page.
-            closed(&[(3.5, 3.5), (10.5, 3.5), (10.5, 10.5), (3.5, 10.5)]);
-            closed(&[(13.5, 3.5), (20.5, 3.5), (20.5, 10.5), (13.5, 10.5)]);
-            closed(&[(3.5, 13.5), (10.5, 13.5), (10.5, 20.5), (3.5, 20.5)]);
-            closed(&[(13.5, 13.5), (20.5, 13.5), (20.5, 20.5), (13.5, 20.5)]);
+            canvas.polyline(&[(3.5, 3.5), (10.5, 3.5), (10.5, 10.5), (3.5, 10.5)], true);
+            canvas.polyline(&[(13.5, 3.5), (20.5, 3.5), (20.5, 10.5), (13.5, 10.5)], true);
+            canvas.polyline(&[(3.5, 13.5), (10.5, 13.5), (10.5, 20.5), (3.5, 20.5)], true);
+            canvas.polyline(&[(13.5, 13.5), (20.5, 13.5), (20.5, 20.5), (13.5, 20.5)], true);
         }
         Icon::About => {
             // The design system's `info-circle.svg`.
-            circle(12.0, 12.0, 9.0);
-            line(&[(12.0, 11.2), (12.0, 16.6)]);
-            painter.circle_filled(at(12.0, 7.8), 0.9 * unit, ink);
+            canvas.circle(12.0, 12.0, 9.0);
+            canvas.polyline(&[(12.0, 11.2), (12.0, 16.6)], false);
+            canvas.dot(12.0, 7.8, 0.9);
         }
     }
 }

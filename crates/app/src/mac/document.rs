@@ -48,27 +48,122 @@ use super::places::{self, Place};
 use super::print;
 use super::redact::{self, Redact};
 use super::sidebar::{self, Mode, Sidebar};
+use super::statusbar::{self, StatusBar};
+use super::studio;
+use super::toolbar::{self, Toolbar};
 use super::tools::{self, Tools};
 use super::{message, ns};
 
-/// How the zoom is chosen: from the window's width, or set by the person.
+/// How the zoom is chosen: from the window's width, whole page, or set by the person.
 #[derive(Clone, Copy, PartialEq)]
 enum Zoom {
     FitWidth,
+    FitPage,
     Set(f64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ViewMode {
+    Single,
+    Spread,
+    SpreadCover,
+}
+
+impl ViewMode {
+    fn from_saved(s: Option<&str>, legacy_two: bool) -> Self {
+        match s {
+            Some("Spread") => Self::Spread,
+            Some("SpreadCover") => Self::SpreadCover,
+            Some("Single") => Self::Single,
+            _ if legacy_two => Self::SpreadCover,
+            _ => Self::Single,
+        }
+    }
+
+    fn as_saved(self) -> &'static str {
+        match self {
+            Self::Single => "Single",
+            Self::Spread => "Spread",
+            Self::SpreadCover => "SpreadCover",
+        }
+    }
+
+    fn spread(self) -> Option<bool> {
+        match self {
+            Self::Single => None,
+            Self::Spread => Some(false),
+            Self::SpreadCover => Some(true),
+        }
+    }
+}
+
+/// Flipped container hosting the Rogeha Studio toolbar (top), split view (middle), and status bar (bottom).
+pub(super) struct RootIvars {
+    id: usize,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaDocumentRootView"]
+    #[ivars = RootIvars]
+    pub(super) struct RootView;
+
+    unsafe impl NSObjectProtocol for RootView {}
+
+    impl RootView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(layout))]
+        fn layout_subviews(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            let id = self.ivars().id;
+            with(id, |d| layout_chrome(d));
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            let t = studio::tokens(Some(self));
+            let id = self.ivars().id;
+            with(id, |d| {
+                d.scroll.setBackgroundColor(&studio::color(t.canvas));
+                d.view.setNeedsDisplay(true);
+                sidebar::update_header(d);
+                d.sidebar.thumbs.setNeedsDisplay(true);
+                d.sidebar.comments.setNeedsDisplay(true);
+                toolbar::sync(d);
+                statusbar::sync(d);
+            });
+        }
+    }
+);
+
+impl RootView {
+    fn new(mtm: MainThreadMarker, id: usize, frame: CGRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RootIvars { id });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
 }
 
 /// Pages this far (in pages) outside the window keep their pictures.
 const KEEP_AROUND: usize = 2;
 
 pub(super) struct Document {
-    id: usize,
+    pub(super) id: usize,
     pub(super) path: PathBuf,
     pub(super) worker: Worker,
     pub(super) window: Retained<NSWindow>,
+    _root: Retained<NSViewController>,
+    pub(super) root_view: Retained<RootView>,
     /// Holds the sidebar and the page area.
-    _split: Retained<NSSplitViewController>,
+    pub(super) split: Retained<NSSplitViewController>,
     _main: Retained<NSViewController>,
+    pub(super) toolbar: Toolbar,
+    pub(super) status_bar: StatusBar,
+    pub(super) status_msg: Option<(String, Instant, bool)>,
     /// The page area: the find bar over the scrolling pages.
     pub(super) main: Retained<NSView>,
     pub(super) scroll: Retained<NSScrollView>,
@@ -101,14 +196,27 @@ pub(super) struct Document {
     pub(super) assistant: Assistant,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
-    /// Two-page spread view, and dark-pages inversion.
-    two_page: bool,
-    dark_pages: bool,
+    /// Single page vs two-page spread view, and dark-pages inversion.
+    pub(super) view_mode: ViewMode,
+    pub(super) dark_pages: bool,
+    pub(super) nav_back: Vec<usize>,
+    pub(super) nav_forward: Vec<usize>,
+    pub(super) translate_to: String,
     /// Links per page for the current document generation.
     links: HashMap<usize, Vec<PageLink>>,
     links_asked: HashSet<usize>,
     /// Last time a crash-recovery copy was written for this document.
     last_recovery: Option<Instant>,
+}
+
+impl Document {
+    pub(super) fn is_fit_width(&self) -> bool {
+        self.zoom == Zoom::FitWidth
+    }
+
+    pub(super) fn is_fit_page(&self) -> bool {
+        self.zoom == Zoom::FitPage
+    }
 }
 
 thread_local! {
@@ -134,7 +242,7 @@ pub(super) fn with<R>(id: usize, f: impl FnOnce(&mut Document) -> R) -> Option<R
 fn place(d: &Document) -> Option<Place> {
     d.info.as_ref()?;
     let zoom = match d.zoom {
-        Zoom::FitWidth => None,
+        Zoom::FitWidth | Zoom::FitPage => None,
         Zoom::Set(z) => Some(z),
     };
     Some(Place { path: d.path.clone(), page: top_page(d), zoom })
@@ -187,6 +295,122 @@ pub(super) fn forget_recovery(id: usize) {
     }
 }
 
+pub(super) fn sync_all_toolbars() {
+    let ids: Vec<usize> = DOCUMENTS.with(|d| d.borrow().keys().copied().collect());
+    for id in ids {
+        with(id, |d| toolbar::sync(d));
+    }
+}
+
+pub(super) fn relayout_chrome(id: usize) {
+    with(id, |d| layout_chrome(d));
+}
+
+fn layout_chrome(d: &Document) {
+    let size = d.root_view.bounds().size;
+    let tb_h = toolbar::layout(&d.toolbar, size.width);
+    let sb_h = statusbar::HEIGHT;
+    let mid_h = (size.height - tb_h - sb_h).max(0.0);
+    d.toolbar.view.setFrame(CGRect {
+        origin: CGPoint::ZERO,
+        size: CGSize { width: size.width, height: tb_h },
+    });
+    d.split.view().setFrame(CGRect {
+        origin: CGPoint { x: 0.0, y: tb_h },
+        size: CGSize { width: size.width, height: mid_h },
+    });
+    d.status_bar.view.setFrame(CGRect {
+        origin: CGPoint { x: 0.0, y: size.height - sb_h },
+        size: CGSize { width: size.width, height: sb_h },
+    });
+    statusbar::layout(&d.status_bar, size.width);
+}
+
+pub(super) fn step_zoom_doc(id: usize, up: bool) {
+    step_zoom(id, up);
+}
+
+pub(super) fn fit_width_doc(id: usize) {
+    set_zoom(id, Zoom::FitWidth, None);
+}
+
+pub(super) fn fit_page_doc(id: usize) {
+    set_zoom(id, Zoom::FitPage, None);
+}
+
+pub(super) fn set_view_mode(id: usize, mode: ViewMode) {
+    with(id, |d| {
+        d.view_mode = mode;
+        if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+            let defaults = NSUserDefaults::standardUserDefaults();
+            let val = ns(mode.as_saved());
+            unsafe { defaults.setObject_forKey(Some(&val), &ns("ViewMode")) };
+            defaults.setBool_forKey(mode != ViewMode::Single, &ns("TwoPages"));
+        }
+        relayout(d, None);
+    });
+}
+
+pub(super) fn toggle_dark_pages_doc(id: usize) {
+    with(id, |d| {
+        d.dark_pages = !d.dark_pages;
+        if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+            NSUserDefaults::standardUserDefaults().setBool_forKey(d.dark_pages, &ns("DarkPages"));
+        }
+        d.images.clear();
+        d.view.setNeedsDisplay(true);
+        toolbar::sync(d);
+    });
+}
+
+pub(super) fn go_back_doc(id: usize) {
+    let target = with(id, |d| {
+        let page = d.nav_back.pop()?;
+        if let Some(cur) = d.shown {
+            d.nav_forward.push(cur);
+        }
+        toolbar::sync(d);
+        Some(page)
+    })
+    .flatten();
+    if let Some(page) = target {
+        go_to_page(id, page);
+    }
+}
+
+pub(super) fn go_forward_doc(id: usize) {
+    let target = with(id, |d| {
+        let page = d.nav_forward.pop()?;
+        if let Some(cur) = d.shown {
+            d.nav_back.push(cur);
+        }
+        toolbar::sync(d);
+        Some(page)
+    })
+    .flatten();
+    if let Some(page) = target {
+        go_to_page(id, page);
+    }
+}
+
+pub(super) fn translate_language(id: usize) -> String {
+    with(id, |d| d.translate_to.clone()).unwrap_or_else(|| "English".into())
+}
+
+pub(super) fn set_translate_language(id: usize, language: &str) {
+    let lang = language.trim();
+    if lang.is_empty() {
+        return;
+    }
+    with(id, |d| {
+        d.translate_to = lang.to_owned();
+        if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+            let val = ns(lang);
+            unsafe { NSUserDefaults::standardUserDefaults().setObject_forKey(Some(&val), &ns("TranslateTo")) };
+        }
+    });
+}
+
 /// Checks whether `(page, p)` hits a link on that page; follows internal links and safe external URLs.
 pub(super) fn follow_link(id: usize, page: usize, p: (f32, f32)) -> bool {
     let hit = with(id, |d| {
@@ -200,7 +424,22 @@ pub(super) fn follow_link(id: usize, page: usize, p: (f32, f32)) -> bool {
     let Some(target) = hit else { return false };
     match target {
         LinkTarget::Page(dest) => {
+            let from = with(id, |d| {
+                let cur = d.shown.unwrap_or(0);
+                if dest != cur {
+                    d.nav_back.push(cur);
+                    d.nav_forward.clear();
+                    toolbar::sync(d);
+                    Some(cur + 1)
+                } else {
+                    None
+                }
+            })
+            .flatten();
             go_to_page(id, dest);
+            if let Some(from) = from {
+                statusbar::set_message(id, format!("\u{2318}[ goes back to page {from}"), false);
+            }
             true
         }
         LinkTarget::Url(uri) => {
@@ -459,16 +698,22 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
     // The clip view's own width: with a mouse (classic scroll bars) a vertical scroll bar takes room
     // from it once the column is taller than the window. The clip view then changes size, and the
     // pages are fitted again (`clipViewChanged:`).
-    let view_width = d.scroll.contentView().frame().size.width;
+    let view_frame = d.scroll.contentView().frame();
+    let view_width = view_frame.size.width;
+    let view_height = view_frame.size.height;
+    let spread = d.view_mode.spread();
+    let current = d.shown.unwrap_or(0);
     let zoom = match d.zoom {
-        Zoom::FitWidth if d.two_page => layout::fit_width_two_page(&info.page_sizes, view_width),
-        Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
+        Zoom::FitWidth => match spread {
+            Some(cover_alone) => layout::fit_width_spreads(&info.page_sizes, view_width, cover_alone),
+            None => layout::fit_width(&info.page_sizes, view_width),
+        },
+        Zoom::FitPage => layout::fit_page(&info.page_sizes, current, view_width, view_height, spread),
         Zoom::Set(z) => z,
     };
-    let new = if d.two_page {
-        layout::layout_two_page(&info.page_sizes, zoom, view_width)
-    } else {
-        layout::layout(&info.page_sizes, zoom, view_width)
+    let new = match spread {
+        Some(cover_alone) => layout::layout_spreads(&info.page_sizes, zoom, view_width, cover_alone),
+        None => layout::layout(&info.page_sizes, zoom, view_width),
     };
     if new != d.layout {
         d.layout = new;
@@ -481,11 +726,13 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
     sign::relayout(d);
     d.view.setNeedsDisplay(true);
     show_page_number(d);
+    toolbar::sync(d);
+    statusbar::sync(d);
 }
 
 fn draw(view: &PageView, dirty: CGRect) {
-    // The grey around the pages, as in Preview.
-    NSColor::underPageBackgroundColor().set();
+    let t = studio::tokens(Some(view));
+    studio::color(t.canvas).set();
     NSRectFill(dirty);
     let scale = view.scale();
     let visible = view.visibleRect();
@@ -554,7 +801,7 @@ fn draw(view: &PageView, dirty: CGRect) {
         CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
         CGContext::restore_g_state(Some(&ctx));
         forms::draw_boxes(&fields);
-        draw_marks(&marks);
+        draw_marks(view, &marks);
         if !selected.is_empty() {
             let colour = NSColor::selectedTextBackgroundColor();
             colour.set();
@@ -572,14 +819,15 @@ fn draw(view: &PageView, dirty: CGRect) {
     }
 }
 
-/// The places found by Find: all of them in a light yellow, the current one in the find colour. They
-/// are multiplied with the page, so the letters under them stay black.
-fn draw_marks(marks: &[(CGRect, bool)]) {
+/// The places found by Find: all of them in a light yellow, the current one in the studio's
+/// `signal_500` orange. They are multiplied with the page, so the letters under them stay dark.
+fn draw_marks(view: &PageView, marks: &[(CGRect, bool)]) {
     if marks.is_empty() {
         return;
     }
+    let t = studio::tokens(Some(view));
     let others = NSColor::systemYellowColor().colorWithAlphaComponent(0.35);
-    let current = NSColor::findHighlightColor();
+    let current = studio::color(t.signal_500).colorWithAlphaComponent(0.5);
     for (rect, is_current) in marks {
         if *is_current { &current } else { &others }.set();
         NSRectFillUsingOperation(*rect, NSCompositingOperation::Multiply);
@@ -637,6 +885,11 @@ pub(super) fn rgba_image(w: usize, h: usize, rgba: &[u8]) -> Option<CFRetained<C
     image(w, h, CGImageAlphaInfo::PremultipliedLast.0, |out| out.copy_from_slice(&rgba[..w * h * 4]))
 }
 
+/// A `w` × `h` image with premultiplied RGBA written by `fill`.
+pub(super) fn bitmap_with_alpha(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained<CGImage>> {
+    image(w, h, CGImageAlphaInfo::PremultipliedLast.0, fill)
+}
+
 /// A `w` × `h` image whose pixels `fill` writes, four bytes each: red, green, blue and one unused.
 fn bitmap(w: usize, h: usize, fill: impl FnOnce(&mut [u8])) -> Option<CFRetained<CGImage>> {
     image(w, h, CGImageAlphaInfo::NoneSkipLast.0, fill)
@@ -660,7 +913,7 @@ fn image(w: usize, h: usize, info: u32, fill: impl FnOnce(&mut [u8])) -> Option<
     }
 }
 
-/// "Page 3 of 12" (plus any digital signature status) in the window's subtitle.
+/// "Page 3 of 12" (plus any digital signature status) in the window's subtitle and bottom status bar.
 pub(super) fn show_page_number(d: &mut Document) {
     let count = d.layout.pages.len();
     let page = (count > 0).then(|| top_page(d));
@@ -670,6 +923,8 @@ pub(super) fn show_page_number(d: &mut Document) {
     d.shown = page;
     refresh_subtitle(d);
     sidebar::current_changed(d, d.id);
+    sidebar::update_header(d);
+    statusbar::sync(d);
 }
 
 /// Updates the window's subtitle from the current page and digital signature state.
@@ -1385,27 +1640,59 @@ define_class!(
             set_zoom(self.ivars().id, Zoom::FitWidth, None);
         }
 
+        #[unsafe(method(zoomToFitPage:))]
+        fn zoom_fit_page(&self, _sender: Option<&AnyObject>) {
+            set_zoom(self.ivars().id, Zoom::FitPage, None);
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _sender: Option<&AnyObject>) {
+            go_back_doc(self.ivars().id);
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward(&self, _sender: Option<&AnyObject>) {
+            go_forward_doc(self.ivars().id);
+        }
+
+        #[unsafe(method(statusPageEntered:))]
+        fn status_page_entered(&self, _sender: Option<&AnyObject>) {
+            statusbar::page_entered(self.ivars().id);
+        }
+
+        #[unsafe(method(selectAllPages:))]
+        fn select_all_pages(&self, _sender: Option<&AnyObject>) {
+            pages::select_all(self.ivars().id);
+        }
+
+        #[unsafe(method(toggleSidebar:))]
+        fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
+            with(self.ivars().id, |d| {
+                let next = !d.sidebar.item.isCollapsed();
+                d.sidebar.item.setCollapsed(next);
+                sidebar::remember(d);
+                sidebar::update_header(d);
+                toolbar::sync(d);
+            });
+        }
+
         #[unsafe(method(toggleTwoPages:))]
         fn toggle_two_pages(&self, _sender: Option<&AnyObject>) {
-            with(self.ivars().id, |d| {
-                d.two_page = !d.two_page;
-                if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
-                    NSUserDefaults::standardUserDefaults().setBool_forKey(d.two_page, &ns("TwoPages"));
+            let next = with(self.ivars().id, |d| {
+                if d.view_mode == ViewMode::Single {
+                    ViewMode::SpreadCover
+                } else {
+                    ViewMode::Single
                 }
-                relayout(d, None);
             });
+            if let Some(mode) = next {
+                set_view_mode(self.ivars().id, mode);
+            }
         }
 
         #[unsafe(method(toggleDarkPages:))]
         fn toggle_dark_pages(&self, _sender: Option<&AnyObject>) {
-            with(self.ivars().id, |d| {
-                d.dark_pages = !d.dark_pages;
-                if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
-                    NSUserDefaults::standardUserDefaults().setBool_forKey(d.dark_pages, &ns("DarkPages"));
-                }
-                d.images.clear();
-                d.view.setNeedsDisplay(true);
-            });
+            toggle_dark_pages_doc(self.ivars().id);
         }
     }
 );
@@ -1474,12 +1761,18 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
         return pages::can_delete(id);
     }
     if sel == sel!(toggleTwoPages:) {
-        item.setState(if with(id, |d| d.two_page).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
+        item.setState(if with(id, |d| d.view_mode != ViewMode::Single).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
         return true;
     }
     if sel == sel!(toggleDarkPages:) {
         item.setState(if with(id, |d| d.dark_pages).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
         return true;
+    }
+    if sel == sel!(goBack:) {
+        return with(id, |d| !d.nav_back.is_empty()).unwrap_or(false);
+    }
+    if sel == sel!(goForward:) {
+        return with(id, |d| !d.nav_forward.is_empty()).unwrap_or(false);
     }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
@@ -1550,7 +1843,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     scroll.setHasVerticalScroller(true);
     scroll.setHasHorizontalScroller(true);
     scroll.setAutohidesScrollers(true);
-    scroll.setBackgroundColor(&NSColor::underPageBackgroundColor());
+    scroll.setBackgroundColor(&studio::color(studio::tokens(None).canvas));
     scroll.setAutoresizingMask(fill);
     let view = PageView::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: scroll.contentSize() });
     scroll.setDocumentView(Some(&view));
@@ -1571,14 +1864,25 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         );
     }
 
-    // The sidebar on the left, the pages on the right.
+    // The sidebar on the left, the pages on the right; framed by the Rogeha Studio toolbar (top)
+    // and status bar (bottom).
     let sidebar = sidebar::build(mtm, id, &delegate, height);
     let main_controller = NSViewController::new(mtm);
     main_controller.setView(&main);
     let split = NSSplitViewController::new(mtm);
     split.addSplitViewItem(&sidebar.item);
     split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&main_controller));
-    window.setContentViewController(Some(&split));
+
+    let toolbar = toolbar::build(mtm, id, width);
+    let status_bar = statusbar::build(mtm, &delegate, width);
+    let root_view = RootView::new(mtm, id, frame);
+    root_view.addSubview(&toolbar.view);
+    root_view.addSubview(&split.view());
+    root_view.addSubview(&status_bar.view);
+    let root_controller = NSViewController::new(mtm);
+    root_controller.setView(&root_view);
+    root_controller.addChildViewController(&split);
+    window.setContentViewController(Some(&root_controller));
     window.setContentSize(frame.size);
     window.makeFirstResponder(Some(&view));
     window.center();
@@ -1588,15 +1892,27 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     worker.send(Request::Open(path.clone()));
     let restore = places::place_of(&path);
     let defaults = NSUserDefaults::standardUserDefaults();
-    let two_page = defaults.boolForKey(&ns("TwoPages"));
+    let legacy_two = defaults.boolForKey(&ns("TwoPages"));
+    let saved_view = defaults.stringForKey(&ns("ViewMode")).map(|s| s.to_string());
+    let view_mode = ViewMode::from_saved(saved_view.as_deref(), legacy_two);
     let dark_pages = defaults.boolForKey(&ns("DarkPages"));
+    let translate_to = defaults
+        .stringForKey(&ns("TranslateTo"))
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "English".to_owned());
     let doc = Document {
         id,
         path,
         worker,
         window: window.clone(),
-        _split: split,
+        _root: root_controller,
+        root_view,
+        split,
         _main: main_controller,
+        toolbar,
+        status_bar,
+        status_msg: None,
         main,
         scroll,
         view,
@@ -1622,12 +1938,19 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         tools: Tools::default(),
         assistant: Assistant::default(),
         after_save: AfterSave::Nothing,
-        two_page,
+        view_mode,
         dark_pages,
+        nav_back: Vec::new(),
+        nav_forward: Vec::new(),
+        translate_to,
         links: HashMap::new(),
         links_asked: HashSet::new(),
         last_recovery: None,
     };
+    layout_chrome(&doc);
+    sidebar::update_header(&doc);
+    toolbar::sync(&doc);
+    statusbar::sync(&doc);
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
     window.makeKeyAndOrderFront(None);
@@ -1657,6 +1980,7 @@ fn closed(id: usize) {
             contents.setDelegate(None);
         }
         find::detach(&doc.borrow().find);
+        statusbar::detach(&doc.borrow().status_bar);
         // SAFETY: removes this delegate from every notification it was added for.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(&delegate) };
         CLOSED.with(|c| c.borrow_mut().push((window, delegate)));
@@ -1748,11 +2072,14 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
             relayout(d, None);
             sidebar::relayout(d);
+            sidebar::update_header(d);
             pages::doc_updated(d, d.id);
             comments::opened(d);
             forms::opened(d);
             dsign::opened(d);
             assistant::edit_outcome(d, Ok(()));
+            toolbar::sync(d);
+            statusbar::sync(d);
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
                 if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
@@ -1797,13 +2124,19 @@ fn handle(d: &mut Document, event: Event) -> After {
         Event::Selection { page, seq, selection } => edit::selected(d, page, seq, selection),
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
-        Event::Fields { list, .. } => forms::listed(d, list),
+        Event::Fields { list, .. } => {
+            forms::listed(d, list);
+            statusbar::sync(d);
+        }
         Event::FoundAll { query, hits } => redact::found(d, query, hits),
         Event::Redacted { path, report } => {
             let (title, text) = redact::done(d, path, report);
             return After::Alert { title, text };
         }
-        Event::Signatures { list, .. } => dsign::listed(d, list),
+        Event::Signatures { list, .. } => {
+            dsign::listed(d, list);
+            statusbar::sync(d);
+        }
         Event::Signed(path) => dsign::signed(d, path),
         Event::Saved(path) => {
             if path != d.path {
@@ -1824,7 +2157,11 @@ fn handle(d: &mut Document, event: Event) -> After {
                 d.links.insert(page, links);
             }
         }
-        Event::RenderFailed { key, message } if !key.thumb => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
+        Event::RenderFailed { key, message } if !key.thumb => {
+            let text = format!("This page could not be drawn: {message}");
+            d.window.setSubtitle(&ns(&text));
+            statusbar::set_message(d.id, text, true);
+        }
         Event::PasswordNeeded { path, wrong } => return After::Password { path, wrong },
         // Before the document is open, an error means it could not be opened.
         Event::Error(text) if d.info.is_none() => return After::Failed(text),
@@ -1836,6 +2173,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             assistant::edit_outcome(d, Err(&text));
             if !redact::error(d, &text) && !dsign::error(d, &text) {
                 d.window.setSubtitle(&ns(&text));
+                statusbar::set_message(d.id, text, true);
             }
         }
         _ => {}

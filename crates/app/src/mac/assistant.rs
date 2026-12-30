@@ -50,6 +50,7 @@ pub(super) struct Assistant {
     log: Vec<Entry>,
     busy: bool,
     pending: Option<(String, Pending)>,
+    pending_prompt: Option<String>,
     question: String,
     allow_all: bool,
     // Settings
@@ -71,6 +72,7 @@ impl Default for Assistant {
             log: Vec::new(),
             busy: false,
             pending: None,
+            pending_prompt: None,
             question: String::new(),
             allow_all: false,
             showing_settings: false,
@@ -226,6 +228,7 @@ pub(super) fn show(id: usize) {
         d.assistant.panel = Some(panel);
         ensure_started(d, id);
         refresh_ui(d);
+        super::toolbar::sync(d);
     });
     // SAFETY: `child` is a valid non-parent NSPanel owned by `Assistant::panel` and removed on close.
     unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
@@ -233,7 +236,12 @@ pub(super) fn show(id: usize) {
 }
 
 pub(super) fn close(id: usize) {
-    let child = with(id, |d| d.assistant.panel.take().map(|p| (d.window.clone(), p.window))).flatten();
+    let child = with(id, |d| {
+        let out = d.assistant.panel.take().map(|p| (d.window.clone(), p.window));
+        super::toolbar::sync(d);
+        out
+    })
+    .flatten();
     if let Some((parent, child)) = child {
         parent.removeChildWindow(&child);
         child.orderOut(None);
@@ -595,6 +603,10 @@ fn pump(id: usize) {
                     }
                     refresh_ui(d);
                 });
+                let prompt = with(id, |d| d.assistant.pending_prompt.take()).flatten();
+                if let Some(p) = prompt {
+                    ask(id, p);
+                }
             }
             Some("delta") => {
                 with(id, |d| {
@@ -958,6 +970,24 @@ pub(super) fn edit_outcome(d: &mut Document, outcome: Result<(), &str>) {
 }
 
 // ----- UI actions -----
+
+/// Opens the assistant if needed and asks it to translate the current page.
+pub(super) fn translate_page(id: usize, language: &str) {
+    show(id);
+    let prompt = format!("Translate the page I am looking at into {language}. Give only the translation.");
+    let ready = with(id, |d| {
+        if d.assistant.host.is_some() && !d.assistant.busy && !d.assistant.status.is_empty() && d.assistant.status != "Starting\u{2026}" {
+            true
+        } else {
+            d.assistant.pending_prompt = Some(prompt.clone());
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ready {
+        ask(id, prompt);
+    }
+}
 
 pub(super) fn ask(id: usize, text: String) {
     with(id, |d| {

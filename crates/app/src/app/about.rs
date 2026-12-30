@@ -7,20 +7,20 @@ use egui::{Color32, RichText, TextureHandle, TextureOptions, Vec2};
 use super::ReaderApp;
 use crate::theme;
 
-const APP_NAME: &str = "Rogeha Reader";
-const COPYRIGHT: &str = "© 2026 Rogeha Studio";
-const SUPPORT_EMAIL: &str = "support@rogehastudio.com";
-const SOURCE_URL: &str = "https://github.com/rogeha-boop/rogeha-reader";
+pub(crate) const APP_NAME: &str = "Rogeha Reader";
+pub(crate) const COPYRIGHT: &str = "© 2026 Rogeha Studio";
+pub(crate) const SUPPORT_EMAIL: &str = "support@rogehastudio.com";
+pub(crate) const SOURCE_URL: &str = "https://github.com/rogeha-boop/rogeha-reader";
 // Links to the studio's website carry `?from=app`, so the website's own visitor count can tell
 // pages opened from the reader apart from other visits. A page all the studio's apps share (the
 // legal notice) names the app: `?from=app-rogeha-reader`. The reader itself sends nothing.
-const LEGAL_URL: &str = "https://rogehastudio.com/legal.html?from=app-rogeha-reader";
+pub(crate) const LEGAL_URL: &str = "https://rogehastudio.com/legal.html?from=app-rogeha-reader";
 /// The page on the studio's website that shows what the reader can do.
-pub(super) const FEATURES_URL: &str = "https://rogehastudio.com/projects/rogeha-reader/?from=app";
+pub(crate) const FEATURES_URL: &str = "https://rogehastudio.com/projects/rogeha-reader/?from=app";
 
-const BANNER_LIGHT: &[u8] = include_bytes!("../../assets/rogeha-studio-cover-light.svg");
-const BANNER_DARK: &[u8] = include_bytes!("../../assets/rogeha-studio-cover-dark.svg");
-const ICON: &[u8] = include_bytes!("../../assets/rogeha-reader-icon.svg");
+pub(crate) const BANNER_LIGHT: &[u8] = include_bytes!("../../assets/rogeha-studio-cover-light.svg");
+pub(crate) const BANNER_DARK: &[u8] = include_bytes!("../../assets/rogeha-studio-cover-dark.svg");
+pub(crate) const ICON: &[u8] = include_bytes!("../../assets/rogeha-reader-icon.svg");
 
 /// The banner is 960 x 320; shown at half size it keeps its pluses and hairline readable.
 const BANNER_SIZE: Vec2 = Vec2::new(480.0, 160.0);

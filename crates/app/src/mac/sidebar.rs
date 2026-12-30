@@ -15,21 +15,21 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSFrameRect, NSGraphicsContext, NSOutlineView, NSRectFill, NSResponder, NSScrollView,
-    NSSplitViewItem, NSStringDrawing, NSTableColumn, NSTableColumnResizingOptions, NSTableViewStyle, NSView,
+    NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSFrameRect, NSGraphicsContext, NSLineBreakMode,
+    NSOutlineView, NSRectFill, NSResponder, NSScrollView, NSSplitViewItem, NSStringDrawing,
+    NSTableColumn, NSTableColumnResizingOptions, NSTableViewStyle, NSTextField, NSView,
     NSViewController, NSViewFrameDidChangeNotification,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGImage, CGInterpolationQuality};
-use objc2_foundation::{NSDictionary, NSNotificationCenter, NSNumber, NSObject, NSString, NSUserDefaults};
+use objc2_foundation::{NSDictionary, NSNotificationCenter, NSNumber, NSObject, NSObjectProtocol, NSString, NSUserDefaults};
 use rogeha_core::{OutlineItem, RenderKey};
 
 use super::comments::CommentList;
 use super::document::{self, Document, WindowDelegate, with};
 use super::layout::{self, Layout};
-use super::ns;
-use super::pages;
+use super::{ns, pages, studio};
 
 /// What the sidebar shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,7 +42,9 @@ pub(super) enum Mode {
 /// Thumbnails this far (in pages) outside the sidebar keep their pictures.
 const KEEP_AROUND: usize = 30;
 /// The sidebar's width when a window opens.
-const WIDTH: f64 = 180.0;
+const WIDTH: f64 = 200.0;
+const HEADER_H: f64 = 36.0;
+const PAGES_BAR_H: f64 = 128.0;
 
 thread_local! {
     /// The last sidebar a window had, for the next window; read from the user defaults at first.
@@ -52,10 +54,55 @@ thread_local! {
     static TREES: RefCell<HashMap<usize, Rc<Tree>>> = RefCell::new(HashMap::new());
 }
 
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaSidebarPane"]
+    pub(super) struct SidebarPane;
+
+    unsafe impl NSObjectProtocol for SidebarPane {}
+
+    impl SidebarPane {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: CGRect) {
+            let t = studio::tokens(Some(self));
+            let b = self.bounds();
+            studio::color(t.surface).setFill();
+            NSRectFill(b);
+            studio::color(t.border_subtle).setFill();
+            NSRectFill(CGRect {
+                origin: CGPoint { x: b.size.width - 1.0, y: 0.0 },
+                size: CGSize { width: 1.0, height: b.size.height },
+            });
+        }
+    }
+);
+
 pub(super) struct Sidebar {
     pub(super) item: Retained<NSSplitViewItem>,
     /// Owns the sidebar's view.
     _controller: Retained<NSViewController>,
+    pub(super) pane: Retained<SidebarPane>,
+    heading: Retained<NSTextField>,
+    pages_bar: Retained<NSView>,
+    btn_rot_l: Retained<NSButton>,
+    btn_rot_r: Retained<NSButton>,
+    btn_delete: Retained<NSButton>,
+    btn_add_pdf: Retained<NSButton>,
+    btn_move_up: Retained<NSButton>,
+    btn_move_down: Retained<NSButton>,
+    btn_select_all: Retained<NSButton>,
+    pages_hint: Retained<NSTextField>,
     pub(super) mode: Mode,
     pub(super) thumbs_scroll: Retained<NSScrollView>,
     pub(super) thumbs: Retained<ThumbView>,
@@ -71,13 +118,78 @@ pub(super) struct Sidebar {
 /// Builds the sidebar for window `id`, `height` points tall, collapsed or open as the last window's was.
 pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate, height: f64) -> Sidebar {
     let frame = CGRect { origin: CGPoint::ZERO, size: CGSize { width: WIDTH, height } };
-    let pane = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    let pane: Retained<SidebarPane> = unsafe { msg_send![SidebarPane::alloc(mtm), initWithFrame: frame] };
+    let target: &AnyObject = delegate;
+
+    let heading = NSTextField::labelWithString(&ns("Pages"), mtm);
+    heading.setFont(Some(&studio::semibold(19.0)));
+    heading.setFrame(CGRect {
+        origin: CGPoint { x: 10.0, y: 8.0 },
+        size: CGSize { width: WIDTH - 20.0, height: 24.0 },
+    });
+    heading.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    pane.addSubview(&heading);
+
+    let pages_bar = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        CGRect {
+            origin: CGPoint { x: 0.0, y: HEADER_H },
+            size: CGSize { width: WIDTH - 1.0, height: PAGES_BAR_H },
+        },
+    );
+    pages_bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let pbtn = |title: &str, x: f64, y: f64, w: f64, act| {
+        let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(act), mtm) };
+        b.setFont(Some(&studio::sans(12.0)));
+        b.setFrame(CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: 24.0 } });
+        b
+    };
+    let btn_rot_l = pbtn("\u{21ba}", 10.0, 2.0, 32.0, sel!(rotatePagesLeft:));
+    btn_rot_l.setToolTip(Some(&ns("Rotate selected pages left")));
+    let btn_rot_r = pbtn("\u{21bb}", 46.0, 2.0, 32.0, sel!(rotatePagesRight:));
+    btn_rot_r.setToolTip(Some(&ns("Rotate selected pages right")));
+    let btn_delete = pbtn("Delete", 84.0, 2.0, 64.0, sel!(deletePages:));
+    let btn_add_pdf = pbtn("Add PDF\u{2026}", 10.0, 30.0, 88.0, sel!(insertPdfs:));
+    let btn_move_up = pbtn("Move up", 10.0, 58.0, 74.0, sel!(movePagesUp:));
+    let btn_move_down = pbtn("Move down", 88.0, 58.0, 88.0, sel!(movePagesDown:));
+    let btn_select_all = pbtn("Select all", 10.0, 86.0, 78.0, sel!(selectAllPages:));
+
+    let pages_hint = NSTextField::wrappingLabelWithString(
+        &ns("Click a page to go to it. \u{2318} or Shift selects several. Drag to reorder."),
+        mtm,
+    );
+    pages_hint.setFont(Some(&studio::sans(11.0)));
+    pages_hint.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    pages_hint.setFrame(CGRect {
+        origin: CGPoint { x: 10.0, y: 112.0 },
+        size: CGSize { width: WIDTH - 22.0, height: 30.0 },
+    });
+    pages_hint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    for sub in [
+        &btn_rot_l as &NSView,
+        &btn_rot_r,
+        &btn_delete,
+        &btn_add_pdf,
+        &btn_move_up,
+        &btn_move_down,
+        &btn_select_all,
+        &pages_hint,
+    ] {
+        pages_bar.addSubview(sub);
+    }
+    pages_bar.setFrameSize(CGSize { width: WIDTH - 1.0, height: 146.0 });
+    pane.addSubview(&pages_bar);
+
+    let thumbs_y = HEADER_H + 146.0;
+    let thumbs_frame = CGRect {
+        origin: CGPoint { x: 0.0, y: thumbs_y },
+        size: CGSize { width: WIDTH - 1.0, height: (height - thumbs_y).max(40.0) },
+    };
     let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
 
-    let thumbs_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    let thumbs_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), thumbs_frame);
     thumbs_scroll.setHasVerticalScroller(true);
     thumbs_scroll.setAutohidesScrollers(true);
-    // The sidebar's own material shows through.
     thumbs_scroll.setDrawsBackground(false);
     thumbs_scroll.setAutoresizingMask(fill);
     let thumbs = ThumbView::new(mtm, id, CGRect { origin: CGPoint::ZERO, size: thumbs_scroll.contentSize() });
@@ -96,7 +208,11 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
         );
     }
 
-    let contents_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    let body_frame = CGRect {
+        origin: CGPoint { x: 0.0, y: HEADER_H },
+        size: CGSize { width: WIDTH - 1.0, height: (height - HEADER_H).max(40.0) },
+    };
+    let contents_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), body_frame);
     contents_scroll.setHasVerticalScroller(true);
     contents_scroll.setAutohidesScrollers(true);
     contents_scroll.setDrawsBackground(false);
@@ -107,8 +223,8 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
     column.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
     contents.addTableColumn(&column);
     contents.setHeaderView(None);
-    contents.setStyle(NSTableViewStyle::SourceList);
-    let target: &AnyObject = delegate;
+    contents.setStyle(NSTableViewStyle::Plain);
+    contents.setBackgroundColor(&NSColor::clearColor());
     // SAFETY: the column is kept by the outline view; the delegate outlives the view's use of it (it is
     // taken off when the window closes); contentsClicked: is a method of the delegate.
     unsafe {
@@ -121,7 +237,7 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
     contents_scroll.setDocumentView(Some(&contents));
     pane.addSubview(&contents_scroll);
 
-    let comments_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    let comments_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), body_frame);
     comments_scroll.setHasVerticalScroller(true);
     comments_scroll.setAutohidesScrollers(true);
     comments_scroll.setDrawsBackground(false);
@@ -134,14 +250,26 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
 
     let controller = NSViewController::new(mtm);
     controller.setView(&pane);
-    let item = NSSplitViewItem::sidebarWithViewController(&controller);
-    item.setMinimumThickness(120.0);
-    item.setMaximumThickness(400.0);
+    let item = NSSplitViewItem::splitViewItemWithViewController(&controller);
+    item.setCanCollapse(true);
+    item.setMinimumThickness(196.0);
+    item.setMaximumThickness(380.0);
     let (open, mode) = last();
     item.setCollapsed(!open);
     let sidebar = Sidebar {
         item,
         _controller: controller,
+        pane,
+        heading,
+        pages_bar,
+        btn_rot_l,
+        btn_rot_r,
+        btn_delete,
+        btn_add_pdf,
+        btn_move_up,
+        btn_move_down,
+        btn_select_all,
+        pages_hint,
         mode,
         thumbs_scroll,
         thumbs,
@@ -157,9 +285,55 @@ pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate,
 }
 
 fn show_mode(s: &Sidebar) {
+    s.pages_bar.setHidden(s.mode != Mode::Thumbnails);
     s.thumbs_scroll.setHidden(s.mode != Mode::Thumbnails);
     s.contents_scroll.setHidden(s.mode != Mode::Contents);
     s.comments_scroll.setHidden(s.mode != Mode::Comments);
+}
+
+pub(super) fn update_header(d: &Document) {
+    let s = &d.sidebar;
+    let t = studio::tokens(Some(&s.pane));
+    s.heading.setTextColor(Some(&studio::color(t.ink)));
+    s.pages_hint.setTextColor(Some(&studio::color(t.ink_subtle)));
+    let title = match s.mode {
+        Mode::Contents => "Outline".to_owned(),
+        Mode::Thumbnails => "Pages".to_owned(),
+        Mode::Comments => match d.comments.list.len() {
+            0 => "Comments".to_owned(),
+            n => format!("Comments ({n})"),
+        },
+    };
+    s.heading.setStringValue(&ns(&title));
+
+    let is_pdf = d.info.as_ref().is_some_and(|i| i.is_pdf && !i.page_sizes.is_empty());
+    let count = d.info.as_ref().map(|i| i.page_sizes.len()).unwrap_or(0);
+    let target = pages::target_pages(&d.pages.selected, d.shown, count);
+    let can_delete = is_pdf && count > 1 && !target.is_empty() && target.len() < count;
+    let can_up = is_pdf && count > 1 && target.first().is_some_and(|&p| p > 0);
+    let can_down = is_pdf && count > 1 && target.last().is_some_and(|&p| p + 1 < count);
+    s.btn_rot_l.setEnabled(is_pdf);
+    s.btn_rot_r.setEnabled(is_pdf);
+    s.btn_delete.setEnabled(can_delete);
+    s.btn_add_pdf.setEnabled(is_pdf);
+    s.btn_move_up.setEnabled(can_up);
+    s.btn_move_down.setEnabled(can_down);
+    s.btn_select_all.setEnabled(count > 0);
+    s.pane.setNeedsDisplay(true);
+}
+
+/// Toolbar click: collapses the sidebar if it is already open on `mode`, otherwise opens on `mode`.
+pub(super) fn toggle_mode(id: usize, mode: Mode) {
+    let collapse = with(id, |d| !d.sidebar.item.isCollapsed() && d.sidebar.mode == mode).unwrap_or(false);
+    if collapse {
+        with(id, |d| {
+            d.sidebar.item.setCollapsed(true);
+            remember(d);
+            super::toolbar::sync(d);
+        });
+    } else {
+        show(id, mode);
+    }
 }
 
 /// View > Thumbnails, Table of Contents or Comments: opens the sidebar on it.
@@ -171,7 +345,9 @@ pub(super) fn show(id: usize, mode: Mode) {
         s.item.setCollapsed(false);
         remember(d);
         relayout(d);
+        update_header(d);
         super::comments::refresh_list(d);
+        super::toolbar::sync(d);
     });
     reveal_current(id);
 }
@@ -390,6 +566,7 @@ define_class!(
                 }
                 if let Some((page, _)) = pressed {
                     pages::click_select(&mut d.pages.selected, &mut d.pages.anchor, d.shown, page, cmd, shift);
+                    update_header(d);
                     if !cmd && !shift {
                         return Action::Go(page);
                     }
@@ -451,27 +628,24 @@ fn draw(view: &ThumbView, dirty: CGRect) {
             .map(|y| (y, s.layout.width));
         d.thumbs_wanted = wanted;
         document::send_wanted(d);
-        Some((list, d.window.isKeyWindow(), drop_line))
+        Some((list, drop_line))
     })
     .flatten();
-    let Some((thumbs, key_window, drop_line)) = thumbs else { return };
+    let Some((thumbs, drop_line)) = thumbs else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    let font = NSFont::monospacedDigitSystemFontOfSize_weight(11.0, 0.0);
+    let t = studio::tokens(Some(view));
+    let font = studio::mono(11.0);
     for (page, r, image, current) in thumbs {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         if current {
-            // The page at the top of the window (or selected thumbnails): a rounded mark behind it and its number, as in Preview.
             let mark = CGRect {
-                origin: CGPoint { x: r.x - 6.0, y: r.y - 6.0 },
-                size: CGSize { width: r.w + 12.0, height: r.h + layout::THUMB_GAP - 2.0 },
+                origin: CGPoint { x: r.x - 4.0, y: r.y - 4.0 },
+                size: CGSize { width: r.w + 8.0, height: r.h + 8.0 },
             };
-            let colour = if key_window {
-                NSColor::selectedContentBackgroundColor()
-            } else {
-                NSColor::unemphasizedSelectedContentBackgroundColor()
-            };
-            colour.set();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(mark, 6.0, 6.0).fill();
+            let path = NSBezierPath::bezierPathWithRect(mark);
+            path.setLineWidth(2.0);
+            studio::color(t.steel_500).setStroke();
+            path.stroke();
         }
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -483,9 +657,9 @@ fn draw(view: &ThumbView, dirty: CGRect) {
             CGContext::draw_image(Some(&ctx), CGRect { origin: CGPoint::ZERO, size: rect.size }, Some(&image));
             CGContext::restore_g_state(Some(&ctx));
         }
-        NSColor::separatorColor().set();
+        studio::color(t.border_subtle).set();
         NSFrameRect(rect);
-        let colour = if current && key_window { NSColor::alternateSelectedControlTextColor() } else { NSColor::secondaryLabelColor() };
+        let colour = studio::color(if current { t.steel_500 } else { t.ink_muted });
         label(&format!("{}", page + 1), &font, &colour, r.x + r.w / 2.0, r.bottom() + 5.0);
     }
     if let Some((y, width)) = drop_line {
@@ -570,6 +744,7 @@ pub(super) fn set_contents(d: &mut Document, id: usize, items: Vec<OutlineItem>)
         show_mode(&d.sidebar);
         relayout(d);
     }
+    update_header(d);
 }
 
 pub(super) fn has_contents(id: usize) -> bool {

@@ -269,9 +269,13 @@ impl ReaderApp {
         self.remember_place();
         self.worker.send(Request::Close);
     }
+}
 
+pub(crate) const TRANSLATE_LANGUAGES: [&str; 8] = ["English", "German", "French", "Italian", "Spanish", "Portuguese", "Serbian", "Croatian"];
+
+impl ReaderApp {
     /// Languages offered in the Tools menu; any other can be typed.
-    pub(super) const LANGUAGES: [&str; 8] = ["English", "German", "French", "Italian", "Spanish", "Portuguese", "Serbian", "Croatian"];
+    pub(super) const LANGUAGES: [&str; 8] = TRANSLATE_LANGUAGES;
 
     pub(super) fn set_translate_to(&mut self, language: &str) {
         let language = language.trim();
