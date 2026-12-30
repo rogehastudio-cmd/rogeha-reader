@@ -41,7 +41,9 @@ use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
 use super::places::{self, Place};
+use super::redact::{self, Redact};
 use super::sidebar::{self, Mode, Sidebar};
+use super::tools::{self, Tools};
 use super::{message, ns};
 
 /// How the zoom is chosen: from the window's width, or set by the person.
@@ -87,6 +89,8 @@ pub(super) struct Document {
     pub(super) comments: Comments,
     pub(super) forms: Forms,
     pub(super) signing: Signing,
+    pub(super) redact: Redact,
+    pub(super) tools: Tools,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -209,8 +213,8 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            // A signature being placed (`sign.rs`) has the mouse first.
-            if !sign::mouse_down(self.ivars().id, at) {
+            // A signature being placed (`sign.rs`) or Black out (`redact.rs`) has the mouse first.
+            if !sign::mouse_down(self.ivars().id, at) && !redact::mouse_down(self.ivars().id, at) {
                 edit::mouse_down(self.ivars().id, at);
             }
         }
@@ -219,7 +223,7 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            if !sign::mouse_up(self.ivars().id) {
+            if !sign::mouse_up(self.ivars().id) && !redact::mouse_up(self.ivars().id, at) {
                 edit::mouse_up(self.ivars().id, at);
             }
         }
@@ -229,16 +233,20 @@ define_class!(
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
             // Scroll when the drag leaves the window.
             self.autoscroll(event);
-            if !sign::mouse_dragged(self.ivars().id, at) {
+            if !sign::mouse_dragged(self.ivars().id, at) && !redact::mouse_dragged(self.ivars().id, at) {
                 edit::mouse_dragged(self.ivars().id, at);
             }
         }
 
-        /// The text cursor over the pages; cross hairs while a note is being placed.
+        /// The text cursor over the pages; cross hairs while a note, signature, or redaction box is being placed.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
             let id = self.ivars().id;
-            let cursor = if comments::note_tool_on(id) || sign::placing(id) { NSCursor::crosshairCursor() } else { NSCursor::IBeamCursor() };
+            let cursor = if comments::note_tool_on(id) || sign::placing(id) || redact::active(id) {
+                NSCursor::crosshairCursor()
+            } else {
+                NSCursor::IBeamCursor()
+            };
             self.addCursorRect_cursor(self.visibleRect(), &cursor);
         }
 
@@ -278,6 +286,10 @@ fn key(view: &PageView, event: &NSEvent) -> bool {
         return sign::apply(id);
     }
     if event.keyCode() == 53 && sign::cancel_placing(id) {
+        return true;
+    }
+    if event.keyCode() == 53 && redact::active(id) {
+        redact::close(id);
         return true;
     }
     // Escape stops placing a note, or else closes the find bar.
@@ -440,7 +452,16 @@ fn draw(view: &PageView, dirty: CGRect) {
             in_dirty
                 .map(|p| {
                     let image = d.images.get(&p).map(|(_, image)| image.clone());
-                    (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p), sign::preview(d, p))
+                    (
+                        d.layout.pages[p],
+                        image,
+                        forms::boxes(d, p),
+                        find::marks(d, p),
+                        edit::marks(d, p),
+                        comments::outline(d, p),
+                        sign::preview(d, p),
+                        redact::boxes(d, p),
+                    )
                 })
                 .collect::<Vec<_>>(),
         )
@@ -448,7 +469,7 @@ fn draw(view: &PageView, dirty: CGRect) {
     .flatten();
     let Some(pages) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    for (r, image, fields, marks, selected, outline, signature) in pages {
+    for (r, image, fields, marks, selected, outline, signature, redactions) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
         NSColor::whiteColor().set();
         NSRectFill(rect);
@@ -475,6 +496,7 @@ fn draw(view: &PageView, dirty: CGRect) {
         if let Some((image, rect)) = signature {
             sign::draw_preview(image.as_deref(), rect);
         }
+        redact::draw_boxes(&redactions);
     }
 }
 
@@ -674,6 +696,8 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             sign::closing(self.ivars().id);
+            redact::closing(self.ivars().id);
+            tools::closing(self.ivars().id);
             closed(self.ivars().id);
         }
     }
@@ -887,6 +911,107 @@ define_class!(
             sign::cancel_placing(self.ivars().id);
         }
 
+        /// Tools > Black Out (Redact)… (`redact.rs`).
+        #[unsafe(method(showRedactPanel:))]
+        fn show_redact_panel(&self, _sender: Option<&AnyObject>) {
+            redact::show(self.ivars().id);
+        }
+
+        #[unsafe(method(redactEveryPage:))]
+        fn redact_every_page(&self, _sender: Option<&AnyObject>) {
+            redact::toggle_every_page(self.ivars().id);
+        }
+
+        #[unsafe(method(redactFind:))]
+        fn redact_find(&self, _sender: Option<&AnyObject>) {
+            redact::find(self.ivars().id);
+        }
+
+        #[unsafe(method(redactClear:))]
+        fn redact_clear(&self, _sender: Option<&AnyObject>) {
+            redact::clear(self.ivars().id);
+        }
+
+        #[unsafe(method(redactApply:))]
+        fn redact_apply(&self, _sender: Option<&AnyObject>) {
+            redact::apply(self.ivars().id);
+        }
+
+        #[unsafe(method(redactCancel:))]
+        fn redact_cancel(&self, _sender: Option<&AnyObject>) {
+            redact::close(self.ivars().id);
+        }
+
+        /// Tools > Compress PDF… and Recognize Text (OCR)… (`tools.rs`).
+        #[unsafe(method(showCompressSheet:))]
+        fn show_compress_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_compress(self.ivars().id);
+        }
+
+        #[unsafe(method(compressPreset:))]
+        fn compress_preset(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::compress_preset(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(compressStart:))]
+        fn compress_start(&self, _sender: Option<&AnyObject>) {
+            tools::compress_start(self.ivars().id);
+        }
+
+        #[unsafe(method(compressCancel:))]
+        fn compress_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::compress_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(compressClose:))]
+        fn compress_close(&self, _sender: Option<&AnyObject>) {
+            tools::compress_close(self.ivars().id);
+        }
+
+        #[unsafe(method(compressOpenResult:))]
+        fn compress_open_result(&self, _sender: Option<&AnyObject>) {
+            tools::compress_open_result(self.ivars().id);
+        }
+
+        #[unsafe(method(showOcrSheet:))]
+        fn show_ocr_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_ocr(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrToggleLang:))]
+        fn ocr_toggle_lang(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::ocr_toggle_lang(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(ocrDownload:))]
+        fn ocr_download(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_download_missing(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrStart:))]
+        fn ocr_start(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_start(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrCancel:))]
+        fn ocr_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrClose:))]
+        fn ocr_close(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_close(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrOpenResult:))]
+        fn ocr_open_result(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_open_result(self.ivars().id);
+        }
+
         /// A choice in a form's dropdown menu (`forms.rs`).
         #[unsafe(method(formChoice:))]
         fn form_choice(&self, sender: Option<&AnyObject>) {
@@ -1047,6 +1172,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(showSignSheet:) {
         return sign::can_sign(id);
     }
+    if sel == sel!(showRedactPanel:) || sel == sel!(showCompressSheet:) || sel == sel!(showOcrSheet:) {
+        return edit::is_pdf(id);
+    }
     if sel == sel!(addNote:) {
         item.setState(if comments::note_tool_on(id) { NSControlStateValueOn } else { NSControlStateValueOff });
         return edit::is_pdf(id);
@@ -1186,6 +1314,8 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         comments: Comments::default(),
         forms: Forms::default(),
         signing: Signing::default(),
+        redact: Redact::default(),
+        tools: Tools::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1232,6 +1362,7 @@ enum After {
     Close,
     /// A save failed: say why (and stop quitting).
     SaveFailed(String),
+    Alert { title: String, text: String },
     Password { path: PathBuf, wrong: bool },
     Failed(String),
 }
@@ -1258,6 +1389,7 @@ fn pump(id: usize) {
                 super::save_done(false);
                 message("The document could not be saved", &text);
             }
+            Some(After::Alert { title, text }) => redact::show_report(&title, &text),
             Some(After::Failed(text)) => {
                 let (window, name) = match with(id, |d| (d.window.clone(), file_name(&d.path))) {
                     Some(w) => w,
@@ -1334,6 +1466,11 @@ fn handle(d: &mut Document, event: Event) -> After {
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
         Event::Fields { list, .. } => forms::listed(d, list),
+        Event::FoundAll { query, hits } => redact::found(d, query, hits),
+        Event::Redacted { path, report } => {
+            let (title, text) = redact::done(d, path, report);
+            return After::Alert { title, text };
+        }
         Event::Saved(path) => {
             if path != d.path {
                 // Save As: the window now shows the new file.
@@ -1356,7 +1493,11 @@ fn handle(d: &mut Document, event: Event) -> After {
             d.after_save = AfterSave::Nothing;
             return After::SaveFailed(text);
         }
-        Event::Error(text) => d.window.setSubtitle(&ns(&text)),
+        Event::Error(text) => {
+            if !redact::error(d, &text) {
+                d.window.setSubtitle(&ns(&text));
+            }
+        }
         _ => {}
     }
     After::Nothing
