@@ -142,7 +142,7 @@ impl Session {
 /// Turn a rendered page light-on-dark: lightness is flipped and hue kept, so black text on
 /// white becomes white on black while a red stays red.
 /// `rgb` is three bytes per pixel: red, green, blue.
-pub(super) fn darken(rgb: &mut [u8]) {
+pub(crate) fn darken(rgb: &mut [u8]) {
     for px in rgb.chunks_exact_mut(3) {
         let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
         let shift = 255 - r.max(g).max(b) - r.min(g).min(b);

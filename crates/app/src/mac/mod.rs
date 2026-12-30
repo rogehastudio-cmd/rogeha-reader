@@ -25,8 +25,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, NSUserDefaults};
 
@@ -70,6 +71,7 @@ define_class!(
             // To the front, also when started from a terminal (which keeps the focus otherwise).
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            offer_recovered(self.mtm());
             reopen_windows(self.mtm());
         }
 
@@ -158,7 +160,7 @@ fn should_terminate() -> NSApplicationTerminateReply {
         window.makeKeyAndOrderFront(None);
         match edit::ask_save(&name) {
             edit::Choice::Cancel => return NSApplicationTerminateReply::TerminateCancel,
-            edit::Choice::DontSave => {}
+            edit::Choice::DontSave => document::forget_recovery(id),
             edit::Choice::Save => to_save.push(id),
         }
     }
@@ -231,6 +233,33 @@ fn recent_titles(paths: &[PathBuf]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Offers any recovery copies left behind by an earlier crash or forced quit.
+fn offer_recovered(mtm: MainThreadMarker) {
+    if std::env::var_os("ROGEHA_DATA_DIR").is_some() {
+        return;
+    }
+    for (original, copy, target) in crate::app::orphaned_copies() {
+        let name = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let target_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&ns("Recover unsaved changes?"));
+        alert.setInformativeText(&ns(&format!(
+            "Rogeha Reader ended while \u{201c}{name}\u{201d} had unsaved changes. A copy with those changes was kept.\n\n\
+             Recover opens it as \u{201c}{target_name}\u{201d} next to the original, which stays unchanged."
+        )));
+        alert.addButtonWithTitle(&ns("Recover"));
+        alert.addButtonWithTitle(&ns("Discard"));
+        if alert.runModal() == NSAlertFirstButtonReturn {
+            if std::fs::copy(&copy, &target).is_ok() {
+                crate::app::forget_recovery(&original);
+                document::open(mtm, target);
+            }
+        } else {
+            crate::app::forget_recovery(&original);
+        }
+    }
 }
 
 /// The windows open when the app last quit come back, as in Preview, when the person keeps windows
@@ -338,6 +367,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Zoom to Width", Some(sel!(zoomToFit:)), "9", cmd),
             ("Zoom In", Some(sel!(zoomIn:)), "=", cmd),
             ("Zoom Out", Some(sel!(zoomOut:)), "-", cmd),
+            ("-", None, "", cmd),
+            ("Two Pages", Some(sel!(toggleTwoPages:)), "2", cmd),
+            ("Dark Pages", Some(sel!(toggleDarkPages:)), "d", opt_cmd),
         ]),
         ("Go", vec![
             ("Previous Page", Some(sel!(previousPage:)), up, opt_cmd),

@@ -11,9 +11,10 @@
 //! Capture's editor.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -31,8 +32,8 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData, CGColorSpace, CGContext, CGImage,
     CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL};
-use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL, NSUserDefaults};
+use rogeha_core::{DocInfo, Event, LinkTarget, MarkupKind, PageImage, PageLink, PageRgb, RenderKey, Request, Worker};
 
 use super::comments::{self, Comments};
 use super::forms::{self, Forms};
@@ -89,6 +90,14 @@ pub(super) struct Document {
     pub(super) signing: Signing,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
+    /// Two-page spread view, and dark-pages inversion.
+    two_page: bool,
+    dark_pages: bool,
+    /// Links per page for the current document generation.
+    links: HashMap<usize, Vec<PageLink>>,
+    links_asked: HashSet<usize>,
+    /// Last time a crash-recovery copy was written for this document.
+    last_recovery: Option<Instant>,
 }
 
 thread_local! {
@@ -130,6 +139,7 @@ fn should_close(id: usize) -> bool {
         Choice::Save => edit::save(id, AfterSave::Close),
         // `close` does not ask `windowShouldClose:` again.
         Choice::DontSave => {
+            forget_recovery(id);
             if let Some(window) = with(id, |d| d.window.clone()) {
                 window.close();
             }
@@ -158,6 +168,44 @@ pub(super) fn all_places() -> Vec<Place> {
 
 pub(super) fn any_open() -> bool {
     DOCUMENTS.with(|d| !d.borrow().is_empty())
+}
+
+pub(super) fn forget_recovery(id: usize) {
+    if let Some(path) = with(id, |d| d.path.clone()) {
+        crate::app::forget_recovery(&path);
+    }
+}
+
+/// Checks whether `(page, p)` hits a link on that page; follows internal links and safe external URLs.
+pub(super) fn follow_link(id: usize, page: usize, p: (f32, f32)) -> bool {
+    let hit = with(id, |d| {
+        let links = d.links.get(&page)?;
+        links
+            .iter()
+            .find(|l| p.0 >= l.rect.0 && p.0 <= l.rect.2 && p.1 >= l.rect.1 && p.1 <= l.rect.3)
+            .map(|l| l.target.clone())
+    })
+    .flatten();
+    let Some(target) = hit else { return false };
+    match target {
+        LinkTarget::Page(dest) => {
+            go_to_page(id, dest);
+            true
+        }
+        LinkTarget::Url(uri) => {
+            if allowed_uri(&uri) {
+                let _ = std::process::Command::new("/usr/bin/open").arg(&uri).spawn();
+            } else {
+                message("Link not opened", &format!("This kind of link is not opened: {uri}"));
+            }
+            true
+        }
+    }
+}
+
+fn allowed_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
 // ----- The page view (the scroll view's document view) -----
@@ -394,10 +442,15 @@ fn relayout(d: &mut Document, at: Option<CGPoint>) {
     // pages are fitted again (`clipViewChanged:`).
     let view_width = d.scroll.contentView().frame().size.width;
     let zoom = match d.zoom {
+        Zoom::FitWidth if d.two_page => layout::fit_width_two_page(&info.page_sizes, view_width),
         Zoom::FitWidth => layout::fit_width(&info.page_sizes, view_width),
         Zoom::Set(z) => z,
     };
-    let new = layout::layout(&info.page_sizes, zoom, view_width);
+    let new = if d.two_page {
+        layout::layout_two_page(&info.page_sizes, zoom, view_width)
+    } else {
+        layout::layout(&info.page_sizes, zoom, view_width)
+    };
     if new != d.layout {
         d.layout = new;
         d.view.setFrameSize(CGSize { width: d.layout.width, height: d.layout.height });
@@ -428,6 +481,11 @@ fn draw(view: &PageView, dirty: CGRect) {
         };
         // Ask for the pages on screen that are not drawn at this scale yet, nearest the top first.
         let on_screen = d.layout.pages_in(visible.origin.y, visible.origin.y + visible.size.height);
+        for p in on_screen.clone() {
+            if d.links_asked.insert(p) {
+                d.worker.send(Request::Links { page: p });
+            }
+        }
         d.pages_wanted =
             on_screen.clone().map(key).filter(|k| d.images.get(&k.page).map(|(have, _)| have) != Some(k)).collect();
         send_wanted(d);
@@ -436,21 +494,28 @@ fn draw(view: &PageView, dirty: CGRect) {
         d.images.retain(|page, _| keep.contains(page));
         show_page_number(d);
         let in_dirty = d.layout.pages_in(dirty.origin.y, dirty.origin.y + dirty.size.height);
-        Some(
+        let dark = d.dark_pages;
+        Some((
+            dark,
             in_dirty
                 .map(|p| {
                     let image = d.images.get(&p).map(|(_, image)| image.clone());
                     (d.layout.pages[p], image, forms::boxes(d, p), find::marks(d, p), edit::marks(d, p), comments::outline(d, p), sign::preview(d, p))
                 })
                 .collect::<Vec<_>>(),
-        )
+        ))
     })
     .flatten();
-    let Some(pages) = pages else { return };
+    let Some((dark, pages)) = pages else { return };
     let Some(ctx) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
+    let paper = if dark {
+        NSColor::colorWithSRGBRed_green_blue_alpha(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0)
+    } else {
+        NSColor::whiteColor()
+    };
     for (r, image, fields, marks, selected, outline, signature) in pages {
         let rect = CGRect { origin: CGPoint { x: r.x, y: r.y }, size: CGSize { width: r.w, height: r.h } };
-        NSColor::whiteColor().set();
+        paper.set();
         NSRectFill(rect);
         let Some(image) = image else { continue };
         // The view is flipped: flip back around the page so the picture is drawn upright.
@@ -501,13 +566,21 @@ pub(super) fn send_wanted(d: &mut Document) {
     }
 }
 
-/// A rendered page as a Core Graphics image.
-fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
+/// A rendered page as a Core Graphics image (with lightness flipped when `dark` is on).
+fn cg_image(page: &PageRgb, dark: bool) -> Option<CFRetained<CGImage>> {
     if page.rgb.len() < page.width * page.height * 3 {
         return None;
     }
+    let mut darkened;
+    let rgb = if dark {
+        darkened = page.rgb.clone();
+        crate::app::darken(&mut darkened);
+        darkened.as_slice()
+    } else {
+        page.rgb.as_slice()
+    };
     bitmap(page.width, page.height, |out| {
-        for (to, from) in out.chunks_exact_mut(4).zip(page.rgb.chunks_exact(3)) {
+        for (to, from) in out.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
             to[..3].copy_from_slice(from);
             to[3] = 255;
         }
@@ -1015,6 +1088,29 @@ define_class!(
         fn zoom_fit(&self, _sender: Option<&AnyObject>) {
             set_zoom(self.ivars().id, Zoom::FitWidth, None);
         }
+
+        #[unsafe(method(toggleTwoPages:))]
+        fn toggle_two_pages(&self, _sender: Option<&AnyObject>) {
+            with(self.ivars().id, |d| {
+                d.two_page = !d.two_page;
+                if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+                    NSUserDefaults::standardUserDefaults().setBool_forKey(d.two_page, &ns("TwoPages"));
+                }
+                relayout(d, None);
+            });
+        }
+
+        #[unsafe(method(toggleDarkPages:))]
+        fn toggle_dark_pages(&self, _sender: Option<&AnyObject>) {
+            with(self.ivars().id, |d| {
+                d.dark_pages = !d.dark_pages;
+                if std::env::var_os("ROGEHA_DATA_DIR").is_none() {
+                    NSUserDefaults::standardUserDefaults().setBool_forKey(d.dark_pages, &ns("DarkPages"));
+                }
+                d.images.clear();
+                d.view.setNeedsDisplay(true);
+            });
+        }
     }
 );
 
@@ -1053,6 +1149,14 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     }
     if sel == sel!(delete:) {
         return comments::can_delete(id);
+    }
+    if sel == sel!(toggleTwoPages:) {
+        item.setState(if with(id, |d| d.two_page).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
+        return true;
+    }
+    if sel == sel!(toggleDarkPages:) {
+        item.setState(if with(id, |d| d.dark_pages).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
+        return true;
     }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
@@ -1160,6 +1264,9 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
     let worker = Worker::spawn(move || dispatch2::DispatchQueue::main().exec_async(move || pump(id)));
     worker.send(Request::Open(path.clone()));
     let restore = places::place_of(&path);
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let two_page = defaults.boolForKey(&ns("TwoPages"));
+    let dark_pages = defaults.boolForKey(&ns("DarkPages"));
     let doc = Document {
         id,
         path,
@@ -1187,6 +1294,11 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         forms: Forms::default(),
         signing: Signing::default(),
         after_save: AfterSave::Nothing,
+        two_page,
+        dark_pages,
+        links: HashMap::new(),
+        links_asked: HashSet::new(),
+        last_recovery: None,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
     DELEGATES.with(|d| d.borrow_mut().insert(id, delegate));
@@ -1280,8 +1392,22 @@ fn handle(d: &mut Document, event: Event) -> After {
             if d.info.as_ref().is_some_and(|old| old.generation != info.generation) {
                 d.images.clear();
                 d.sidebar.images.clear();
+                d.links.clear();
+                d.links_asked.clear();
                 find::forget(d);
                 edit::forget(d);
+            }
+            // Keep a crash-recovery copy up to date while a PDF has unsaved changes.
+            if info.is_pdf {
+                if !info.dirty {
+                    crate::app::forget_recovery(&d.path);
+                    d.last_recovery = None;
+                } else if d.last_recovery.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+                    && let Some(target) = crate::app::prepare_recovery_copy(&d.path)
+                {
+                    d.worker.send(Request::WriteCopy { target });
+                    d.last_recovery = Some(Instant::now());
+                }
             }
             // The dot in the close button, and the file's own edited mark.
             d.window.setDocumentEdited(info.dirty);
@@ -1306,7 +1432,7 @@ fn handle(d: &mut Document, event: Event) -> After {
         }
         Event::Page { key, page } => {
             if d.pages_wanted.contains(&key) {
-                if let Some(image) = cg_image(&page) {
+                if let Some(image) = cg_image(&page, d.dark_pages) {
                     d.images.insert(key.page, (key, image));
                 }
                 let r = d.layout.pages.get(key.page).copied();
@@ -1348,6 +1474,11 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
         }
         Event::Outline(items) => sidebar::set_contents(d, d.id, items),
+        Event::Links { generation, page, links } => {
+            if d.info.as_ref().is_some_and(|i| i.generation == generation) {
+                d.links.insert(page, links);
+            }
+        }
         Event::RenderFailed { key, message } if !key.thumb => d.window.setSubtitle(&ns(&format!("This page could not be drawn: {message}"))),
         Event::PasswordNeeded { path, wrong } => return After::Password { path, wrong },
         // Before the document is open, an error means it could not be opened.
@@ -1393,5 +1524,14 @@ mod tests {
         assert_eq!(step_page(1, 3, Step::Last), 2);
         assert_eq!(step_page(2, 3, Step::First), 0);
         assert_eq!(step_page(0, 0, Step::Next), 0);
+    }
+
+    #[test]
+    fn only_web_and_mail_links_are_allowed() {
+        assert!(allowed_uri("https://rogehastudio.com"));
+        assert!(allowed_uri("http://example.com"));
+        assert!(allowed_uri("mailto:hello@example.com"));
+        assert!(!allowed_uri("file:///Applications/Calculator.app"));
+        assert!(!allowed_uri("javascript:alert(1)"));
     }
 }

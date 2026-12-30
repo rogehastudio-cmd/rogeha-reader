@@ -57,6 +57,83 @@ pub fn layout(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
     Layout { zoom, pages, width, height, gap: GAP }
 }
 
+/// Pairs pages into spreads: for 3+ pages, cover page 0 stands alone followed by `(1, 2)`,
+/// `(3, 4)`, …; for 1–2 pages, they sit together on one row.
+pub fn spreads(count: usize) -> Vec<(usize, Option<usize>)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count <= 2 {
+        return vec![(0, (count == 2).then_some(1))];
+    }
+    let mut out = vec![(0, None)];
+    let mut i = 1;
+    while i < count {
+        out.push((i, (i + 1 < count).then_some(i + 1)));
+        i += 2;
+    }
+    out
+}
+
+/// Two-page spread layout: paired pages sit side by side centred in the window, with `GAP`
+/// between them and between rows.
+pub fn layout_two_page(sizes: &[(f32, f32)], zoom: f64, view_width: f64) -> Layout {
+    let rows = spreads(sizes.len());
+    let widest = rows
+        .iter()
+        .map(|&(a, b)| match b {
+            Some(b) => (sizes[a].0 as f64 + sizes[b].0 as f64) * zoom + GAP,
+            None => sizes[a].0 as f64 * zoom,
+        })
+        .fold(0.0, f64::max);
+    let column = widest + 2.0 * PAD;
+    let width = if column <= view_width + 0.5 { view_width } else { column.ceil() };
+    let mut pages = vec![Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; sizes.len()];
+    let mut y = PAD;
+    for (a, b) in rows {
+        let (wa, ha) = (sizes[a].0 as f64 * zoom, sizes[a].1 as f64 * zoom);
+        match b {
+            Some(b) => {
+                let (wb, hb) = (sizes[b].0 as f64 * zoom, sizes[b].1 as f64 * zoom);
+                let row_w = wa + GAP + wb;
+                let row_h = ha.max(hb);
+                let left = ((width - row_w) / 2.0).round();
+                pages[a] = Rect { x: left, y: y + ((row_h - ha) / 2.0).round(), w: wa, h: ha };
+                pages[b] = Rect { x: left + wa + GAP, y: y + ((row_h - hb) / 2.0).round(), w: wb, h: hb };
+                y += row_h + GAP;
+            }
+            None => {
+                pages[a] = Rect { x: ((width - wa) / 2.0).round(), y, w: wa, h: ha };
+                y += ha + GAP;
+            }
+        }
+    }
+    let height = if pages.is_empty() { 0.0 } else { y - GAP + PAD };
+    Layout { zoom, pages, width, height, gap: GAP }
+}
+
+/// The zoom at which the widest two-page spread fills a window `view_width` points wide.
+pub fn fit_width_two_page(sizes: &[(f32, f32)], view_width: f64) -> f64 {
+    let rows = spreads(sizes.len());
+    let mut best = MAX_ZOOM;
+    let mut any = false;
+    for (a, b) in rows {
+        let (sum_w, extra) = match b {
+            Some(b) => (sizes[a].0 as f64 + sizes[b].0 as f64, GAP),
+            None => (sizes[a].0 as f64, 0.0),
+        };
+        if sum_w > 0.0 {
+            any = true;
+            let z = (view_width - 2.0 * PAD - extra) / sum_w;
+            best = best.min(z);
+        }
+    }
+    if !any {
+        return 1.0;
+    }
+    best.clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
 /// Space around the column of thumbnails in the sidebar, in points.
 pub const THUMB_PAD: f64 = 12.0;
 /// Below each thumbnail: room for its page number.
@@ -110,11 +187,25 @@ impl Layout {
         i.min(self.pages.len().saturating_sub(1))
     }
 
+    /// The page at point `(x, y)` (checking both x and y so two-page spreads pick the right page).
+    pub fn page_at_point(&self, x: f64, y: f64) -> Option<usize> {
+        self.pages
+            .iter()
+            .position(|r| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.bottom())
+    }
+
     /// The pages that reach into the band from `top` to `bottom`.
     pub fn pages_in(&self, top: f64, bottom: f64) -> std::ops::Range<usize> {
-        let first = self.pages.partition_point(|p| p.bottom() + self.gap < top);
-        let end = self.pages.partition_point(|p| p.y < bottom);
-        first..end.max(first)
+        let Some(first) = self.pages.iter().position(|p| p.bottom() + self.gap >= top) else {
+            return self.pages.len()..self.pages.len();
+        };
+        let Some(last) = self.pages.iter().rposition(|p| p.y < bottom) else {
+            return first..first;
+        };
+        if last < first {
+            return first..first;
+        }
+        first..(last + 1)
     }
 
     /// A point as a page and a place on it (0..1 across and down), to keep it in view when the zoom
@@ -220,5 +311,18 @@ mod tests {
         let (x, y) = big.point(anchor).unwrap();
         let r = big.pages[1];
         assert!((x - (r.x + r.w / 2.0)).abs() < 1e-9 && (y - (r.y + r.h / 4.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn two_page_layout_pairs_pages_and_picks_left_or_right_on_click() {
+        let l = layout_two_page(&[A4, A4, A4], 1.0, 1400.0);
+        // Cover page 0 alone, pages 1 and 2 side-by-side on row 2.
+        assert_eq!(l.pages[1].y, l.pages[2].y);
+        assert!(l.pages[2].x > l.pages[1].x + l.pages[1].w);
+        assert_eq!(l.page_at_point(l.pages[1].x + 10.0, l.pages[1].y + 10.0), Some(1));
+        assert_eq!(l.page_at_point(l.pages[2].x + 10.0, l.pages[2].y + 10.0), Some(2));
+        let z = fit_width_two_page(&[A4, A4, A4], 1240.0);
+        let fitted = layout_two_page(&[A4, A4, A4], z, 1240.0);
+        assert_eq!(fitted.width, 1240.0);
     }
 }

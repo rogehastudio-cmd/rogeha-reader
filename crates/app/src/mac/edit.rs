@@ -65,8 +65,8 @@ fn page_point(r: Rect, zoom: f64, x: f64, y: f64) -> (f32, f32) {
 
 /// The point `at` of the page view on a page, in page points; `None` between pages.
 fn inside_page(d: &Document, at: CGPoint) -> Option<(usize, (f32, f32))> {
-    let inside = d.layout.pages.get(d.layout.page_at(at.y)).is_some_and(|r| at.y >= r.y && at.y <= r.bottom());
-    if inside { on_page(d, at, None) } else { None }
+    let page = d.layout.page_at_point(at.x, at.y)?;
+    on_page(d, at, Some(page))
 }
 
 /// The mouse went down on the page view: a new selection starts there (a click alone clears it). While
@@ -82,12 +82,13 @@ pub(super) fn mouse_down(id: usize, at: CGPoint) {
     });
 }
 
-/// The mouse came up: after a click (no drag) on a page, a form field has it (`forms::clicked`), or
-/// else the comments (`comments::clicked`). While a note is being placed, the note has it.
+/// The mouse came up: after a click (no drag) on a page, a form field has it (`forms::clicked`),
+/// then a document link (`document::follow_link`), or else the comments (`comments::clicked`).
+/// While a note is being placed, the note has it.
 pub(super) fn mouse_up(id: usize, at: CGPoint) {
     let click = with(id, |d| if d.selection.dragged { None } else { inside_page(d, at).map(|c| (c, d.comments.note_tool)) }).flatten();
     if let Some(((page, p), placing)) = click
-        && (placing || !forms::clicked(id, page, p))
+        && (placing || (!forms::clicked(id, page, p) && !super::document::follow_link(id, page, p)))
     {
         comments::clicked(id, page, p);
     }
