@@ -166,6 +166,11 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The page at a height and the pages in a band | passed |
 | Thumbnails fit the sidebar and leave room for page numbers | passed |
 | Zoom steps go to the next round value | passed |
+| Click select supports plain command and shift | passed |
+| Delete description uses singular and plural | passed |
+| Drop target splits each thumbnail at its middle | passed |
+| Reorder helpers compute new positions and detect noops | passed |
+| Target pages uses selection or falls back to current page | passed |
 | A file reached through a link is the same file | passed |
 | A place reads back as written | passed |
 | Places the egui window wrote are read | passed |
@@ -270,6 +275,7 @@ each line says which build it was done on.
 | The Mac app, step 6d, the buttons fix | The same, on 1.1.98 | 1.1.98 | No warnings. The panel with Apply Signature and Cancel showed under the signature; Escape cancelled placing. Typed in black ink, placed and applied with Return; Edit > Undo took it away and Redo brought it back; File > Save. The saved file (3693 bytes, one incremental save) drawn to a picture shows "A. Lovelace" where it was put. The sheet then listed the two remembered signatures, newest first; one used from the list, one removed with Remove. Found: the saved signatures were blue ink on a dark button, hard to see, and Choose Picture… opened in the Documents folder; from 1.1.99 they are on white and the panel starts in the document's folder. Nothing from the reader in the system log |
 | The Mac app, step 6d, picture mode | The same, on 1.1.99 | 1.1.99 | No warnings; all 112 tests pass (66 in the reader). The saved signature showed on white. Picture: Choose Picture… opened in the document's folder with only pictures choosable; a picture of a page was taken, its paper removed, placed and applied, without being remembered |
 | The Mac app, step 6e (digital signatures and verification) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/dsign.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 117 tests pass (71 in the reader, including 5 new Mac digital-signature unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, page operations and combining PDFs | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/pages.rs` or `mac/sidebar.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 117 tests pass (71 in the reader, including 5 new Mac page-operations unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 
 ## Measurements
 
@@ -302,8 +308,8 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - "Make default viewer" from the Store package.
 - macOS: the Mac app (1.1.102) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
   recent files with their places, opens documents as tabs, selects text, marks it, has notes and comments
-  with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, undoes
-  and saves. The other tools (page operations, black out, compress, OCR, assistant) are not in it yet, and it
+  with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, organises pages (rotate, reorder, delete, insert PDFs), undoes
+  and saves. The other tools (black out, compress, OCR, assistant) are not in it yet, and it
   cannot print. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
   Find with its marks on the pages, Copy (the computer-use tools leave the pasteboard alone), Save As…,
   Don't Save in the closing sheet, quitting with unsaved changes, Escape and ⌫ for comments, and the
@@ -313,7 +319,9 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
   inside a sheet), a signature on the second of two pages, and the sheet with VoiceOver (from 1.1.100 the saved
   signatures' picture buttons carry names for it, "Saved signature 1" and so on). For digital signatures:
   the Signatures sheet, Sign with Certificate sheet, creating a self-signed `.p12`, and the signed-document
-  save warning on screen. Linux builds
+  save warning on screen. For page operations:
+  dragging thumbnails to reorder, ⌘/⇧-click multi-select, Rotate Left/Right, Move Page Up/Down, Delete Page,
+  and Insert Pages from File on screen. Linux builds
   and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build

@@ -41,6 +41,7 @@ use super::sign::{self, Signing};
 use super::edit::{self, AfterSave, Choice, Selection};
 use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
+use super::pages::{self, Pages};
 use super::places::{self, Place};
 use super::sidebar::{self, Mode, Sidebar};
 use super::{message, ns};
@@ -89,6 +90,7 @@ pub(super) struct Document {
     pub(super) forms: Forms,
     pub(super) signing: Signing,
     pub(super) digital: Digital,
+    pub(super) pages: Pages,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -959,7 +961,42 @@ define_class!(
 
         #[unsafe(method(delete:))]
         fn delete(&self, _sender: Option<&AnyObject>) {
-            comments::delete(self.ivars().id);
+            if sidebar::thumbs_focused(self.ivars().id) {
+                pages::delete(self.ivars().id);
+            } else {
+                comments::delete(self.ivars().id);
+            }
+        }
+
+        /// Page operations and combining PDFs (`pages.rs`).
+        #[unsafe(method(rotatePagesLeft:))]
+        fn rotate_pages_left(&self, _sender: Option<&AnyObject>) {
+            pages::rotate(self.ivars().id, -90);
+        }
+
+        #[unsafe(method(rotatePagesRight:))]
+        fn rotate_pages_right(&self, _sender: Option<&AnyObject>) {
+            pages::rotate(self.ivars().id, 90);
+        }
+
+        #[unsafe(method(movePagesUp:))]
+        fn move_pages_up(&self, _sender: Option<&AnyObject>) {
+            pages::move_step(self.ivars().id, true);
+        }
+
+        #[unsafe(method(movePagesDown:))]
+        fn move_pages_down(&self, _sender: Option<&AnyObject>) {
+            pages::move_step(self.ivars().id, false);
+        }
+
+        #[unsafe(method(deletePages:))]
+        fn delete_pages(&self, _sender: Option<&AnyObject>) {
+            pages::delete(self.ivars().id);
+        }
+
+        #[unsafe(method(insertPdfs:))]
+        fn insert_pdfs(&self, _sender: Option<&AnyObject>) {
+            pages::insert_pdfs(self.ivars().id);
         }
 
         #[unsafe(method(showFindBar:))]
@@ -989,7 +1026,11 @@ define_class!(
 
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            edit::select_all(self.ivars().id);
+            if sidebar::thumbs_focused(self.ivars().id) {
+                pages::select_all(self.ivars().id);
+            } else {
+                edit::select_all(self.ivars().id);
+            }
         }
 
         #[unsafe(method(saveDocument:))]
@@ -1117,7 +1158,19 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
         return edit::is_pdf(id);
     }
     if sel == sel!(delete:) {
-        return comments::can_delete(id);
+        return if sidebar::thumbs_focused(id) { pages::can_delete(id) } else { comments::can_delete(id) };
+    }
+    if sel == sel!(rotatePagesLeft:) || sel == sel!(rotatePagesRight:) || sel == sel!(insertPdfs:) {
+        return pages::can_edit(id);
+    }
+    if sel == sel!(movePagesUp:) {
+        return pages::can_move(id, true);
+    }
+    if sel == sel!(movePagesDown:) {
+        return pages::can_move(id, false);
+    }
+    if sel == sel!(deletePages:) {
+        return pages::can_delete(id);
     }
     let mode = if action == Some(sel!(showThumbnails:)) {
         Mode::Thumbnails
@@ -1252,6 +1305,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         forms: Forms::default(),
         signing: Signing::default(),
         digital: Digital::default(),
+        pages: Pages::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1358,6 +1412,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             }
             relayout(d, None);
             sidebar::relayout(d);
+            pages::doc_updated(d, d.id);
             comments::opened(d);
             forms::opened(d);
             dsign::opened(d);
