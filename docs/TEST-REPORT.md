@@ -6,7 +6,7 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.103 (commit `ea08e90`, plus changes not yet committed) |
+| Version tested | 1.1.102 (commit `038a8a5`, plus changes not yet committed) |
 | Date | 30 December 2026 |
 | Command | `cargo test --release` |
 | Result | **All 140 automated tests passed** |
@@ -298,6 +298,7 @@ each line says which build it was done on.
 | The Mac app, native printing (`File > Print…`, ⌘P) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/print.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 115 tests pass (69 in the reader, including 3 new Mac printing unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, AI Assistant (`Tools > Assistant`, ⌥⌘A) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/assistant.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 116 tests pass (70 in the reader, including 4 new Mac assistant unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, reading & polish (Two Pages, Dark Pages, clickable links, recovery copies, macOS system fonts) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 114 tests pass (68 in the reader, including new two-page layout and link-safety tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, packaging (`.icns` icon, sandbox entitlements, hardened-runtime signing, `.dmg`) | `tools/bundle-mac.sh --sandbox --dmg`, `codesign --verify --deep --strict`, `codesign -d --entitlements -`, and `cargo test --release` on the Mac mini | 1.1.102 | `AppIcon.icns` (109 KB) generated and bundled; sandbox entitlements verified; `codesign --verify --deep --strict` passed; `Rogeha-Reader-1.1.101.dmg` (11 MB) created; all 112 tests pass |
 
 ## Measurements
 

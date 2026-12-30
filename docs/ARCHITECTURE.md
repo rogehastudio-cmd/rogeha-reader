@@ -338,12 +338,14 @@ feature until the Mac app has them.
   page numbers), the zoom that fits the widest page to the window, the zoom steps (25 % to 400 %), and anchors that keep
   a spot of a page in place when the zoom or the window's width changes. No AppKit, so it is tested
   anywhere.
-- `tools/bundle-mac.sh` makes `artifacts/Rogeha Reader.app` for testing: Info.plist with the kinds of
-  file the reader opens (so Finder offers it under Open With), the assistant's helper beside the reader,
-  ad hoc signing. No icon, sandbox or distribution signing yet.
+- `tools/bundle-mac.sh` and `tools/make-mac-icon.sh` build `artifacts/Rogeha Reader.app` with `AppIcon.icns`
+  (generated from `package/store-logos/RogehaReader-2160.png`), `Info.plist` document types (so Finder
+  offers it under Open With), the bundled `rogeha-agent` helper, and `codesign --verify --deep --strict`.
+  Defaults to ad hoc signing for local testing; supports `--sandbox` (`package/macos/RogehaReader.entitlements`
+  and `package/macos/RogehaAgent.entitlements`), `--sign` / `SIGN_IDENTITY` (hardened runtime + timestamp
+  for notarization), and `--dmg` (compressed disk image with an Applications symlink).
 
-The other tools (page operations, black out, compress, OCR, assistant), printing, the sandbox and the
-App Store package come in the next steps; the plan is in the pull requests named "macOS: …".
+Notarization and Mac App Store submission with the owner's Apple Developer certificate remain for distribution.
 
 ## Printing
 
