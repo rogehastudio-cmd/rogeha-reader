@@ -43,6 +43,7 @@ use super::find::{self, FindBar, Search};
 use super::layout::{self, Layout, MAX_ZOOM, MIN_ZOOM};
 use super::pages::{self, Pages};
 use super::places::{self, Place};
+use super::print;
 use super::redact::{self, Redact};
 use super::sidebar::{self, Mode, Sidebar};
 use super::tools::{self, Tools};
@@ -541,7 +542,7 @@ fn cg_image(page: &PageRgb) -> Option<CFRetained<CGImage>> {
 }
 
 /// A thumbnail (one 0x00RRGGBB number per pixel) as a Core Graphics image.
-fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
+pub(super) fn cg_image_xrgb(image: &PageImage) -> Option<CFRetained<CGImage>> {
     if image.pixels.len() < image.width * image.height {
         return None;
     }
@@ -924,6 +925,102 @@ define_class!(
             sign::cancel_placing(self.ivars().id);
         }
 
+        /// Tools > Black Out (Redact)… (`redact.rs`).
+        #[unsafe(method(showRedactPanel:))]
+        fn show_redact_panel(&self, _sender: Option<&AnyObject>) {
+            redact::show(self.ivars().id);
+        }
+
+        #[unsafe(method(redactEveryPage:))]
+        fn redact_every_page(&self, _sender: Option<&AnyObject>) {
+            redact::toggle_every_page(self.ivars().id);
+        }
+
+        #[unsafe(method(redactFind:))]
+        fn redact_find(&self, _sender: Option<&AnyObject>) {
+            redact::find(self.ivars().id);
+        }
+
+        #[unsafe(method(redactClear:))]
+        fn redact_clear(&self, _sender: Option<&AnyObject>) {
+            redact::clear(self.ivars().id);
+        }
+
+        #[unsafe(method(redactApply:))]
+        fn redact_apply(&self, _sender: Option<&AnyObject>) {
+            redact::apply(self.ivars().id);
+        }
+
+        #[unsafe(method(redactCancel:))]
+        fn redact_cancel(&self, _sender: Option<&AnyObject>) {
+            redact::close(self.ivars().id);
+        }
+
+        /// Tools > Compress PDF… and Recognize Text (OCR)… (`tools.rs`).
+        #[unsafe(method(showCompressSheet:))]
+        fn show_compress_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_compress(self.ivars().id);
+        }
+
+        #[unsafe(method(compressPreset:))]
+        fn compress_preset(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::compress_preset(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(compressStart:))]
+        fn compress_start(&self, _sender: Option<&AnyObject>) {
+            tools::compress_start(self.ivars().id);
+        }
+
+        #[unsafe(method(compressCancel:))]
+        fn compress_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::compress_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(compressClose:))]
+        fn compress_close(&self, _sender: Option<&AnyObject>) {
+            tools::compress_close(self.ivars().id);
+        }
+
+        #[unsafe(method(compressOpenResult:))]
+        fn compress_open_result(&self, _sender: Option<&AnyObject>) {
+            tools::compress_open_result(self.ivars().id);
+        }
+
+        #[unsafe(method(showOcrSheet:))]
+        fn show_ocr_sheet(&self, _sender: Option<&AnyObject>) {
+            tools::show_ocr(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrToggleLang:))]
+        fn ocr_toggle_lang(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                tools::ocr_toggle_lang(self.ivars().id, btn.tag());
+            }
+        }
+
+        #[unsafe(method(ocrDownload:))]
+        fn ocr_download(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_download_missing(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrStart:))]
+        fn ocr_start(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_start(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrCancel:))]
+        fn ocr_cancel(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_cancel(self.ivars().id);
+        }
+
+        #[unsafe(method(ocrClose:))]
+        fn ocr_close(&self, _sender: Option<&AnyObject>) {
+            tools::ocr_close(self.ivars().id);
+        }
+
         #[unsafe(method(ocrOpenResult:))]
         fn ocr_open_result(&self, _sender: Option<&AnyObject>) {
             tools::ocr_open_result(self.ivars().id);
@@ -1074,6 +1171,11 @@ define_class!(
             edit::save_as(self.ivars().id);
         }
 
+        #[unsafe(method(printDocument:))]
+        fn print_document(&self, _sender: Option<&AnyObject>) {
+            print::show(self.ivars().id);
+        }
+
         #[unsafe(method(highlightText:))]
         fn highlight_text(&self, _sender: Option<&AnyObject>) {
             edit::mark(self.ivars().id, MarkupKind::Highlight);
@@ -1172,6 +1274,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     }
     if sel == sel!(saveDocumentAs:) {
         return edit::is_pdf(id);
+    }
+    if sel == sel!(printDocument:) {
+        return print::can_print(id);
     }
     if sel == sel!(highlightText:) || sel == sel!(underlineText:) || sel == sel!(strikeThroughText:) || sel == sel!(commentOnSelectedText:) {
         return edit::can_mark(id);

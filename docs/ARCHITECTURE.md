@@ -317,6 +317,10 @@ feature until the Mac app has them.
   Text (OCR)…`) sheets. Both reuse the Windows reader's helper-process runners (`--compress`, `--ocr`),
   `Stopper` cancellation, and SHA-256-verified Tesseract language downloads, with live page-by-page OCR
   progress and an option to open the resulting copy.
+- `mac/print.rs`: native macOS printing (`File > Print…`, ⌘P) through `NSPrintOperation` and `NSPrintInfo`.
+  A paginated `PrintView` reports the page count (`knowsPageRange:`, `rectForPage:`) and renders each page
+  on demand via the document thread (`Engine::render_for_print` at up to 300 dpi for printing, 144 dpi for
+  the Print sheet's live preview), fitting and auto-rotating landscape pages onto the paper's imageable area.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
@@ -561,7 +565,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), native macOS printing (⌘P), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not

@@ -17,6 +17,7 @@ mod forms;
 mod layout;
 mod pages;
 mod places;
+mod print;
 mod redact;
 mod sidebar;
 mod sign;
@@ -313,7 +314,9 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("-", None, "", cmd),
             ("Close", Some(sel!(performClose:)), "w", cmd),
             ("Save", Some(sel!(saveDocument:)), "s", cmd),
-            ("Save As…", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("Save As\u{2026}", Some(sel!(saveDocumentAs:)), "s", shift_cmd),
+            ("-", None, "", cmd),
+            ("Print\u{2026}", Some(sel!(printDocument:)), "p", cmd),
         ]),
         // Copy and Select All also work on the pages (the text of the page at the top); Cut and Paste
         // only in text boxes (the find field, the password question).
