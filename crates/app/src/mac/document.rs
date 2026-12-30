@@ -35,6 +35,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectP
 use rogeha_core::{DocInfo, Event, MarkupKind, PageImage, PageRgb, RenderKey, Request, Worker};
 
 use super::comments::{self, Comments};
+use super::dsign::{self, Digital};
 use super::forms::{self, Forms};
 use super::sign::{self, Signing};
 use super::edit::{self, AfterSave, Choice, Selection};
@@ -87,6 +88,7 @@ pub(super) struct Document {
     pub(super) comments: Comments,
     pub(super) forms: Forms,
     pub(super) signing: Signing,
+    pub(super) digital: Digital,
     /// What happens once the save under way is done.
     pub(super) after_save: AfterSave,
 }
@@ -558,7 +560,7 @@ fn image(w: usize, h: usize, info: u32, fill: impl FnOnce(&mut [u8])) -> Option<
     }
 }
 
-/// "Page 3 of 12" in the window's subtitle, for the page at the top of the window.
+/// "Page 3 of 12" (plus any digital signature status) in the window's subtitle.
 pub(super) fn show_page_number(d: &mut Document) {
     let count = d.layout.pages.len();
     let page = (count > 0).then(|| top_page(d));
@@ -566,9 +568,16 @@ pub(super) fn show_page_number(d: &mut Document) {
         return;
     }
     d.shown = page;
-    let text = page.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
-    d.window.setSubtitle(&ns(&text));
+    refresh_subtitle(d);
     sidebar::current_changed(d, d.id);
+}
+
+/// Updates the window's subtitle from the current page and digital signature state.
+pub(super) fn refresh_subtitle(d: &mut Document) {
+    let count = d.layout.pages.len();
+    let page_text = d.shown.map(|p| format!("Page {} of {count}", p + 1)).unwrap_or_default();
+    let text = dsign::subtitle(&page_text, &d.digital.list);
+    d.window.setSubtitle(&ns(&text));
 }
 
 // ----- The window -----
@@ -674,6 +683,7 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             sign::closing(self.ivars().id);
+            dsign::closing(self.ivars().id);
             closed(self.ivars().id);
         }
     }
@@ -686,11 +696,12 @@ define_class!(
             text_command(self.ivars().id, control, text_view, command)
         }
 
-        /// The name typed into the Sign sheet changed (`sign.rs`).
+        /// The name typed into the Sign or Create Certificate sheet changed (`sign.rs`, `dsign.rs`).
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, notification: &NSNotification) {
             if let Some(control) = notification.object() {
                 sign::text_changed(self.ivars().id, &control);
+                dsign::text_changed(self.ivars().id, &control);
             }
         }
 
@@ -887,6 +898,57 @@ define_class!(
             sign::cancel_placing(self.ivars().id);
         }
 
+        /// Tools > Sign with Certificate… and Signatures… (`dsign.rs`).
+        #[unsafe(method(showCertSignSheet:))]
+        fn show_cert_sign_sheet(&self, _sender: Option<&AnyObject>) {
+            dsign::show_sign_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(showSignaturesSheet:))]
+        fn show_signatures_sheet(&self, _sender: Option<&AnyObject>) {
+            dsign::show_list(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCloseList:))]
+        fn dsign_close_list(&self, _sender: Option<&AnyObject>) {
+            dsign::close_list_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignOpenFromList:))]
+        fn dsign_open_from_list(&self, _sender: Option<&AnyObject>) {
+            dsign::list_to_sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignChooseCert:))]
+        fn dsign_choose_cert(&self, _sender: Option<&AnyObject>) {
+            dsign::choose_cert(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignShowCreate:))]
+        fn dsign_show_create(&self, _sender: Option<&AnyObject>) {
+            dsign::show_create(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignBack:))]
+        fn dsign_back(&self, _sender: Option<&AnyObject>) {
+            dsign::back_to_sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCancel:))]
+        fn dsign_cancel(&self, _sender: Option<&AnyObject>) {
+            dsign::close_sign_sheet(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignSign:))]
+        fn dsign_sign(&self, _sender: Option<&AnyObject>) {
+            dsign::sign(self.ivars().id);
+        }
+
+        #[unsafe(method(dsignCreate:))]
+        fn dsign_create(&self, _sender: Option<&AnyObject>) {
+            dsign::create_cert(self.ivars().id);
+        }
+
         /// A choice in a form's dropdown menu (`forms.rs`).
         #[unsafe(method(formChoice:))]
         fn form_choice(&self, sender: Option<&AnyObject>) {
@@ -1047,6 +1109,9 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
     if sel == sel!(showSignSheet:) {
         return sign::can_sign(id);
     }
+    if sel == sel!(showCertSignSheet:) || sel == sel!(showSignaturesSheet:) {
+        return edit::is_pdf(id);
+    }
     if sel == sel!(addNote:) {
         item.setState(if comments::note_tool_on(id) { NSControlStateValueOn } else { NSControlStateValueOff });
         return edit::is_pdf(id);
@@ -1186,6 +1251,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         comments: Comments::default(),
         forms: Forms::default(),
         signing: Signing::default(),
+        digital: Digital::default(),
         after_save: AfterSave::Nothing,
     };
     DOCUMENTS.with(|d| d.borrow_mut().insert(id, Rc::new(RefCell::new(doc))));
@@ -1294,6 +1360,7 @@ fn handle(d: &mut Document, event: Event) -> After {
             sidebar::relayout(d);
             comments::opened(d);
             forms::opened(d);
+            dsign::opened(d);
             if first {
                 // Back to the page it was left at, and to the top of Open Recent.
                 if let Some(r) = d.restore.take().and_then(|p| d.layout.pages.get(p.page).copied()) {
@@ -1334,6 +1401,8 @@ fn handle(d: &mut Document, event: Event) -> After {
         Event::Annotations { list, .. } => comments::listed(d, list),
         Event::AnnotationAdded { page, xref } => comments::added(d, page, xref),
         Event::Fields { list, .. } => forms::listed(d, list),
+        Event::Signatures { list, .. } => dsign::listed(d, list),
+        Event::Signed(path) => dsign::signed(d, path),
         Event::Saved(path) => {
             if path != d.path {
                 // Save As: the window now shows the new file.
@@ -1356,7 +1425,11 @@ fn handle(d: &mut Document, event: Event) -> After {
             d.after_save = AfterSave::Nothing;
             return After::SaveFailed(text);
         }
-        Event::Error(text) => d.window.setSubtitle(&ns(&text)),
+        Event::Error(text) => {
+            if !dsign::error(d, &text) {
+                d.window.setSubtitle(&ns(&text));
+            }
+        }
         _ => {}
     }
     After::Nothing
