@@ -8,6 +8,7 @@
 //! steps. Until then `--egui` starts the reader's shared egui window instead, which has every feature
 //! but is not a Mac app.
 
+mod assistant;
 mod comments;
 mod document;
 mod edit;
@@ -356,6 +357,8 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("-", None, "", cmd),
+            ("Assistant", Some(sel!(toggleAssistant:)), "a", opt_cmd),
         ]),
         ("Window", vec![
             ("Minimize", Some(sel!(performMiniaturize:)), "m", cmd),
