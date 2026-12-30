@@ -10,6 +10,7 @@
 
 mod comments;
 mod document;
+mod dsign;
 mod edit;
 mod find;
 mod forms;
@@ -357,6 +358,8 @@ fn main_menu(mtm: MainThreadMarker, delegate: &Delegate) -> (Retained<NSMenu>, R
             ("Comment on Selected Text", Some(sel!(commentOnSelectedText:)), "", cmd),
             ("-", None, "", cmd),
             ("Sign\u{2026}", Some(sel!(showSignSheet:)), "", cmd),
+            ("Sign with Certificate\u{2026}", Some(sel!(showCertSignSheet:)), "", cmd),
+            ("Signatures\u{2026}", Some(sel!(showSignaturesSheet:)), "", cmd),
             ("-", None, "", cmd),
             ("Rotate Left", Some(sel!(rotatePagesLeft:)), "l", cmd),
             ("Rotate Right", Some(sel!(rotatePagesRight:)), "r", cmd),
