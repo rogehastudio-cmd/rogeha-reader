@@ -6,10 +6,10 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.102 (commit `efd24ed`, plus changes not yet committed) |
+| Version tested | 1.1.103 (commit `ea08e90`, plus changes not yet committed) |
 | Date | 30 December 2026 |
 | Command | `cargo test --release` |
-| Result | **All 138 automated tests passed** |
+| Result | **All 140 automated tests passed** |
 
 The version above is the build the tests ran on. Committing this report adds one to the build number.
 
@@ -18,12 +18,12 @@ The version above is the build the tests ran on. Committing this report adds one
 | Group | Tests | Passed | Failed |
 | --- | --- | --- | --- |
 | unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b) | 3 | 3 | 0 |
-| unittests src/lib.rs (target/release/build/rogeha-core/b5c25e6be99f842d/out/rogeha_core-b5c25e6be99f842d) | 8 | 8 | 0 |
-| tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783) | 1 | 1 | 0 |
-| tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75) | 4 | 4 | 0 |
+| unittests src/lib.rs (target/release/build/rogeha-core/2bd3960a960d2fc4/out/rogeha_core-2bd3960a960d2fc4) | 8 | 8 | 0 |
+| tests/damaged.rs (target/release/build/rogeha-core/4b8bce154fb4c024/out/damaged-4b8bce154fb4c024) | 1 | 1 | 0 |
+| tests/ec_signatures.rs (target/release/build/rogeha-core/23bef2e1d43790aa/out/ec_signatures-23bef2e1d43790aa) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2) | 92 | 92 | 0 |
-| **All** | **138** | **138** | **0** |
+| unittests src/main.rs (target/release/build/rogeha-reader/c82fa829b483e4c0/out/rogeha_reader-c82fa829b483e4c0) | 94 | 94 | 0 |
+| **All** | **140** | **140** | **0** |
 
 ### unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b)
 
@@ -35,7 +35,7 @@ The version above is the build the tests ran on. Committing this report adds one
 | Definitions are well formed | passed |
 | Inputs are checked | passed |
 
-### unittests src/lib.rs (target/release/build/rogeha-core/b5c25e6be99f842d/out/rogeha_core-b5c25e6be99f842d)
+### unittests src/lib.rs (target/release/build/rogeha-core/2bd3960a960d2fc4/out/rogeha_core-2bd3960a960d2fc4)
 
 .
 
@@ -50,7 +50,7 @@ The version above is the build the tests ran on. Committing this report adds one
 | The closest installed face is tried first | passed |
 | The standard fonts stay built in | passed |
 
-### tests/damaged.rs (target/release/build/rogeha-core/7e24ee51f0e62783/out/damaged-7e24ee51f0e62783)
+### tests/damaged.rs (target/release/build/rogeha-core/4b8bce154fb4c024/out/damaged-4b8bce154fb4c024)
 
 .
 
@@ -58,7 +58,7 @@ The version above is the build the tests ran on. Committing this report adds one
 | --- | --- |
 | An outline entry without a title is read not fatal | passed |
 
-### tests/ec_signatures.rs (target/release/build/rogeha-core/7963e8ae1633ca75/out/ec_signatures-7963e8ae1633ca75)
+### tests/ec_signatures.rs (target/release/build/rogeha-core/23bef2e1d43790aa/out/ec_signatures-23bef2e1d43790aa)
 
 .
 
@@ -106,7 +106,7 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The strongest setting reduces pictures the others leave | passed |
 | Trimming fonts leaves every page looking the same | passed |
 
-### unittests src/main.rs (target/release/build/rogeha-reader/d1ff46d50975f2e2/out/rogeha_reader-d1ff46d50975f2e2)
+### unittests src/main.rs (target/release/build/rogeha-reader/c82fa829b483e4c0/out/rogeha_reader-c82fa829b483e4c0)
 
 .
 
@@ -147,6 +147,7 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | A click finds the topmost comment on its page | passed |
 | A long comment is cut to one short paragraph | passed |
 | The list has a row per comment | passed |
+| Only web and mail links are allowed | passed |
 | Paging stops at the first and last page | passed |
 | Card lines explain added content and details | passed |
 | Create certificate requires name and matching passwords | passed |
@@ -169,6 +170,7 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | Pages stack in one centred column | passed |
 | The page at a height and the pages in a band | passed |
 | Thumbnails fit the sidebar and leave room for page numbers | passed |
+| Two page layout pairs pages and picks left or right on click | passed |
 | Zoom steps go to the next round value | passed |
 | Click select supports plain command and shift | passed |
 | Delete description uses singular and plural | passed |
@@ -295,6 +297,7 @@ each line says which build it was done on.
 | The Mac app, document tools (Black out, Compress PDF, OCR) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 121 tests pass (75 in the reader, including 9 new Mac tests for redact, compress and OCR); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, native printing (`File > Print…`, ⌘P) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/print.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 115 tests pass (69 in the reader, including 3 new Mac printing unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, AI Assistant (`Tools > Assistant`, ⌥⌘A) | `cargo test --release`, `cargo clippy --release -p rogeha-reader` (no warnings in `mac/assistant.rs`), and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No warnings; all 116 tests pass (70 in the reader, including 4 new Mac assistant unit tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
+| The Mac app, reading & polish (Two Pages, Dark Pages, clickable links, recovery copies, macOS system fonts) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 114 tests pass (68 in the reader, including new two-page layout and link-safety tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 
 ## Measurements
 
@@ -325,7 +328,9 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
 - Text recognition (OCR) from the Store package.
 - The reader's icon in Explorer and the Start menu, and the Default apps page.
 - "Make default viewer" from the Store package.
-- macOS: the Mac app (1.1.102) opens documents, scrolls and zooms through them, has the sidebar and Find, keeps
+- macOS: the Mac app (1.1.102) opens documents, scrolls and zooms through them (including Two Pages `⌘2` and
+  Dark Pages `⌥⌘D`), follows internal and web/mail links, keeps crash-recovery copies, uses installed macOS
+  system fonts (`crates/core/src/fonts.rs`), has the sidebar and Find, keeps
   recent files with their places, opens documents as tabs, selects text, marks it, has notes and comments
   with their list, fills in forms, signs by hand, checks and creates digital (certificate) signatures, organises pages (rotate, reorder, delete, insert PDFs), has Black out (redact), Compress PDF and Recognize Text (OCR), prints through macOS's native Print sheet (`⌘P`), has the AI Assistant (`⌥⌘A`) talking to `rogeha-agent`, undoes
   and saves. Not tried there by hand: the keys that scroll, a trackpad pinch, clicks on thumbnails and headings,
@@ -344,7 +349,9 @@ Things no test covers and nobody has tried by hand. Each is a risk until someone
   OCR language data + recognizing a scan on screen. For printing: opening
   the macOS Print sheet, Save as PDF, and printing on a physical printer. For the assistant:
   opening the panel, saving an API key in Keychain, streaming a live reply, and answering a tool approval alert
-  on screen. Linux builds
+  on screen. For reading & polish:
+  toggling Two Pages and Dark Pages, clicking internal/external links, recovering a copy after a forced quit,
+  and rendering CJK/non-embedded fonts on screen. Linux builds
   and passes the tests (1.1.65) but has no app of its own.
 
 ## Known problems in this build

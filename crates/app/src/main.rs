@@ -1,5 +1,7 @@
 // No console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// `objc2::define_class!` on `WindowDelegate` expands many menu/control actions.
+#![recursion_limit = "256"]
 
 mod agent_host;
 mod app;

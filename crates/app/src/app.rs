@@ -28,8 +28,12 @@ mod log;
 mod print;
 mod printwin;
 mod recovery;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use recovery::{forget as forget_recovery, orphaned_copies, prepare_copy as prepare_recovery_copy};
 mod redact;
 mod session;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use session::darken;
 mod sign;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sign::{SavedSignature, forget_saved_signature, remember_saved_signature, saved_signatures};

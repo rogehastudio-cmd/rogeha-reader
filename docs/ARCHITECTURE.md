@@ -105,9 +105,10 @@ the file anew, so the copy's signature no longer checks out; both windows say so
 `outlines()`, which ends the process on an entry without a title; such an entry shows as "(no title)".
 
 **Fonts.** When a document names a font it does not carry, MuPDF asks the reader. `fonts.rs` answers
-from the registry's list of installed fonts (by family and style) and, for Chinese, Japanese, Korean
-and other scripts, symbols and emoji, with the fonts Windows ships for them. Font files are mapped into
-memory, not read, so a 20 MB font costs almost nothing. Windows only; elsewhere MuPDF falls back to its
+from the registry's list of installed fonts on Windows and from `/System/Library/Fonts`, `/Library/Fonts`
+and `~/Library/Fonts` on macOS (by family and style), plus script fallbacks for Chinese, Japanese, Korean,
+Arabic, Hebrew, Indic scripts and symbols. Font files are mapped into memory (`MapViewOfFile` on Windows,
+`mmap` on macOS), not read, so a 20 MB font costs almost nothing. On Linux MuPDF falls back to its
 built-in fonts.
 
 ## The two threads
@@ -570,7 +571,7 @@ names them.
   (since 1.1.65); printing, installed fonts and installation are written for Windows. The macOS app is
   being ported the way Rogeha Capture was (see "The macOS app"); so far it opens documents, also from
   Finder, scrolls and zooms through them, has the sidebar (thumbnails, table of contents) and Find, recent files with their places, tabs, text
-  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), native macOS printing (⌘P), the AI assistant (⌥⌘A), Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
+  selection with Copy, highlight/underline/strike through, notes and comments with their list, filling in forms, signing by hand, digital (certificate) signatures and verification, page operations (rotate, reorder, delete, insert PDFs), Black out (redact), Compress PDF, Recognize Text (OCR), native macOS printing (⌘P), the AI assistant (⌥⌘A), Two Pages (`⌘2`), Dark Pages (`⌥⌘D`), clickable links, crash-recovery copies, macOS system fonts, Undo and Save. Shortcut hints in the egui window read "Cmd" on a Mac (`app::keys`).
 - Emoji are drawn in black and white.
 - Printing sends pictures, not text and lines, so a page that is one large colour photo is a large job.
 - Tabs reopen their file when switched to; search results and the assistant's conversation do not
