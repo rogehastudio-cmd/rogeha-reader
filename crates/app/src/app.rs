@@ -15,7 +15,8 @@ use crate::theme;
 
 pub(crate) mod about;
 pub use about::version_text;
-mod assistant;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod assistant;
 mod comments;
 mod compress;
 mod dsign;

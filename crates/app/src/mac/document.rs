@@ -24,7 +24,8 @@ use objc2_app_kit::{
     NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags,
     NSGraphicsContext, NSMenuItem, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSPopover, NSPopoverDelegate, NSRectFill,
     NSRectFillUsingOperation, NSResponder, NSScreen, NSScrollView, NSSearchFieldDelegate, NSSecureTextField,
-    NSButton, NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextFieldDelegate, NSView,
+    NSButton, NSSegmentedControl, NSSplitViewController, NSSplitViewItem, NSTableColumn, NSTextDelegate, NSTextFieldDelegate,
+    NSTextView, NSTextViewDelegate, NSView,
     NSViewController, NSViewFrameDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
@@ -136,6 +137,7 @@ define_class!(
                 d.sidebar.comments.setNeedsDisplay(true);
                 toolbar::sync(d);
                 statusbar::sync(d);
+                assistant::refresh_ui(d);
             });
         }
     }
@@ -1074,6 +1076,15 @@ define_class!(
 
     unsafe impl NSTextFieldDelegate for WindowDelegate {}
 
+    unsafe impl NSTextDelegate for WindowDelegate {}
+
+    unsafe impl NSTextViewDelegate for WindowDelegate {
+        #[unsafe(method(textView:clickedOnLink:atIndex:))]
+        unsafe fn text_view_clicked_on_link_at_index(&self, _text_view: &NSTextView, link: &AnyObject, _char_index: usize) -> bool {
+            assistant::citation_clicked(self.ivars().id, link)
+        }
+    }
+
     /// A comment's popover closed: its text goes into the document (`comments.rs`).
     unsafe impl NSPopoverDelegate for WindowDelegate {
         #[unsafe(method(popoverDidClose:))]
@@ -1434,6 +1445,18 @@ define_class!(
             assistant::ask(self.ivars().id, "Explain the page I am looking at in simple terms.".into());
         }
 
+        #[unsafe(method(assistantTranslateMenu:))]
+        fn assistant_translate_menu(&self, _sender: Option<&AnyObject>) {
+            assistant::show_translate_menu(self.ivars().id);
+        }
+
+        #[unsafe(method(assistantTranslateLang:))]
+        fn assistant_translate_lang(&self, sender: Option<&AnyObject>) {
+            if let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) {
+                assistant::translate_lang(self.ivars().id, item.tag());
+            }
+        }
+
         #[unsafe(method(assistantTranslate:))]
         fn assistant_translate(&self, _sender: Option<&AnyObject>) {
             assistant::ask(
@@ -1453,8 +1476,16 @@ define_class!(
         }
 
         #[unsafe(method(assistantProviderChanged:))]
-        fn assistant_provider_changed(&self, _sender: Option<&AnyObject>) {
-            assistant::provider_changed(self.ivars().id);
+        fn assistant_provider_changed(&self, sender: Option<&AnyObject>) {
+            let tag = sender.and_then(|s| s.downcast_ref::<NSButton>()).map(|b| b.tag()).unwrap_or(0);
+            assistant::provider_changed(self.ivars().id, tag);
+        }
+
+        #[unsafe(method(assistantPreset:))]
+        fn assistant_preset(&self, sender: Option<&AnyObject>) {
+            if let Some(btn) = sender.and_then(|s| s.downcast_ref::<NSButton>()) {
+                assistant::preset_chosen(self.ivars().id, btn.tag());
+            }
         }
 
         #[unsafe(method(assistantSaveSettings:))]
@@ -1730,7 +1761,7 @@ fn validate(id: usize, item: &NSMenuItem) -> bool {
         return sign::can_sign(id);
     }
     if sel == sel!(toggleAssistant:) {
-        item.setState(if assistant::is_open(id) { NSControlStateValueOn } else { NSControlStateValueOff });
+        item.setState(if with(id, |d| assistant::is_open(d)).unwrap_or(false) { NSControlStateValueOn } else { NSControlStateValueOff });
         return with(id, |d| d.info.is_some()).unwrap_or(false);
     }
     if sel == sel!(showRedactPanel:)
@@ -1864,14 +1895,18 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         );
     }
 
-    // The sidebar on the left, the pages on the right; framed by the Rogeha Studio toolbar (top)
-    // and status bar (bottom).
+    // The sidebar on the left, pages in the middle, AI assistant on the right; framed by the
+    // Rogeha Studio toolbar (top) and status bar (bottom).
     let sidebar = sidebar::build(mtm, id, &delegate, height);
+    let assistant = assistant::build(mtm, id, &delegate, height);
     let main_controller = NSViewController::new(mtm);
     main_controller.setView(&main);
     let split = NSSplitViewController::new(mtm);
     split.addSplitViewItem(&sidebar.item);
     split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&main_controller));
+    if let Some(ref item) = assistant.item {
+        split.addSplitViewItem(item);
+    }
 
     let toolbar = toolbar::build(mtm, id, width);
     let status_bar = statusbar::build(mtm, &delegate, width);
@@ -1936,7 +1971,7 @@ pub(super) fn open(mtm: MainThreadMarker, path: PathBuf) {
         pages: Pages::default(),
         redact: Redact::default(),
         tools: Tools::default(),
-        assistant: Assistant::default(),
+        assistant,
         after_save: AfterSave::Nothing,
         view_mode,
         dark_pages,
@@ -1981,6 +2016,7 @@ fn closed(id: usize) {
         }
         find::detach(&doc.borrow().find);
         statusbar::detach(&doc.borrow().status_bar);
+        assistant::detach(&doc.borrow().assistant);
         // SAFETY: removes this delegate from every notification it was added for.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(&delegate) };
         CLOSED.with(|c| c.borrow_mut().push((window, delegate)));

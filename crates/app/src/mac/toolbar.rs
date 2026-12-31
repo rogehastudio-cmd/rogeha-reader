@@ -648,7 +648,7 @@ pub(super) fn sync(d: &Document) {
 
     let find_open = !d.find.bar.isHidden();
     tb.find.set_state(has_doc, find_open);
-    tb.assistant.set_state(has_doc, super::assistant::is_open(d.id));
+    tb.assistant.set_state(has_doc, super::assistant::is_open(d));
     tb.features.set_state(true, false);
     tb.about.set_state(true, super::about::is_open());
 

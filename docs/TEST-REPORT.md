@@ -6,8 +6,8 @@ and checks by hand is kept by people: change it when such a check is done or a k
 
 | | |
 | --- | --- |
-| Version tested | 1.1.122 (commit `8565e6e`, plus changes not yet committed) |
-| Date | 31 December 2026 |
+| Version tested | 1.1.124 (commit `b17eb29`, plus changes not yet committed) |
+| Date | 1 January 2027 |
 | Command | `cargo test --release` |
 | Result | **All 140 automated tests passed** |
 
@@ -22,7 +22,7 @@ The version above is the build the tests ran on. Committing this report adds one
 | tests/damaged.rs (target/release/build/rogeha-core/4b8bce154fb4c024/out/damaged-4b8bce154fb4c024) | 1 | 1 | 0 |
 | tests/ec_signatures.rs (target/release/build/rogeha-core/23bef2e1d43790aa/out/ec_signatures-23bef2e1d43790aa) | 4 | 4 | 0 |
 | Engine, on real documents | 30 | 30 | 0 |
-| unittests src/main.rs (target/release/build/rogeha-reader/8b03a096c3d3ac0e/out/rogeha_reader-8b03a096c3d3ac0e) | 94 | 94 | 0 |
+| unittests src/main.rs (target/release/build/rogeha-reader/b71d3e8817086a36/out/rogeha_reader-b71d3e8817086a36) | 94 | 94 | 0 |
 | **All** | **140** | **140** | **0** |
 
 ### unittests src/main.rs (target/release/build/rogeha-agent/eb3d00fc5bde036b/out/rogeha_agent-eb3d00fc5bde036b)
@@ -106,7 +106,7 @@ Opens, edits, saves and reopens PDFs made for the test (crates/core/tests/page_o
 | The strongest setting reduces pictures the others leave | passed |
 | Trimming fonts leaves every page looking the same | passed |
 
-### unittests src/main.rs (target/release/build/rogeha-reader/8b03a096c3d3ac0e/out/rogeha_reader-8b03a096c3d3ac0e)
+### unittests src/main.rs (target/release/build/rogeha-reader/b71d3e8817086a36/out/rogeha_reader-b71d3e8817086a36)
 
 .
 
@@ -300,6 +300,7 @@ each line says which build it was done on.
 | The Mac app, reading & polish (Two Pages, Dark Pages, clickable links, recovery copies, macOS system fonts) | `cargo test --release` and `tools/bundle-mac.sh` on the Mac mini | 1.1.102 | No compiler warnings; all 114 tests pass (68 in the reader, including new two-page layout and link-safety tests); `Rogeha Reader.app` (19 MB) built and signed ad hoc |
 | The Mac app, packaging (`.icns` icon, sandbox entitlements, hardened-runtime signing, `.dmg`) | `tools/bundle-mac.sh --sandbox --dmg`, `codesign --verify --deep --strict`, `codesign -d --entitlements -`, and `cargo test --release` on the Mac mini | 1.1.102 | `AppIcon.icns` (109 KB) generated and bundled; sandbox entitlements verified; `codesign --verify --deep --strict` passed; `Rogeha-Reader-1.1.101.dmg` (11 MB) created; all 112 tests pass |
 | The Mac app, Rogeha Studio UI & toolbar parity (toolbar, status bar, About, Fit Page, spread modes, Outline/Pages/Comments panels) | `cargo test --release` (zero warnings), `tools/bundle-mac.sh --dmg`, and live window `screencapture` on `rogeha-reader-tour.pdf` with `-Sidebar TableOfContents` on the Mac mini | 1.1.123 | All 140 automated tests pass with zero warnings; `Rogeha Reader.app` (20 MB) and `.dmg` (11 MB) built; real window screenshot shows wrapped Rogeha Studio toolbar, Outline sidebar, PDF canvas, and bottom status bar with form hint |
+| The Mac app, docked Rogeha Studio Assistant panel & Settings card | `cargo test --release` (zero warnings), `tools/bundle-mac.sh --dmg`, and live window `screencapture` on `rogeha-reader-tour.pdf` with Tools > Assistant and both Claude and OpenAI/Local Settings cards open (test API keys in env; Mac mini) | 1.1.124 | All 140 automated tests pass with zero warnings; `Rogeha Reader.app` (20 MB) and `.dmg` (11 MB) built; real window screenshots show docked right Assistant split pane (`320` pt), inline Rogeha Studio Settings card (Claude model & thoroughness dropdowns, OpenAI/Local presets, primary `Save settings` & conditional `Remove key`), unwrapped notes, bottom quick actions (`Summarize`, `Explain this page`, `Translate page ⌄`), and input/Send bar |
 
 ## Measurements
 

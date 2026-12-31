@@ -230,10 +230,9 @@ feature until the Mac app has them.
   on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
 - `mac/document.rs`: one window per document, each with its own document thread (`rogeha_core::Worker`).
   The thread wakes the main thread through the main dispatch queue. The window's root view arranges the
-  Rogeha Studio toolbar at the top, an `NSSplitViewController` (the sidebar item on the left and the page
-  area on the right) in the middle, and the status bar at the bottom. The window's delegate is also the
-  table of contents' data source and the find
-  field's delegate. All document windows share one tabbing identifier, so they become tabs of one window
+  Rogeha Studio toolbar at the top, an `NSSplitViewController` (the sidebar item on the left, the page
+  area in the middle, and the docked Assistant panel on the right) in the middle, and the status bar at the bottom. The window's delegate is also the
+  table of contents' data source, the find field's delegate, and the Assistant transcript's `NSTextViewDelegate` (handling `[p. N]` citation links). All document windows share one tabbing identifier, so they become tabs of one window
   when the person prefers tabs (System Settings > Desktop & Dock) or uses Window > Merge All Windows,
   whose items AppKit adds itself. The pages scroll in an
   `NSScrollView` over the `canvas` ground; its document view draws only the pages in the area AppKit asks for, and asks the
@@ -341,11 +340,14 @@ feature until the Mac app has them.
   A paginated `PrintView` reports the page count (`knowsPageRange:`, `rectForPage:`) and renders each page
   on demand via the document thread (`Engine::render_for_print` at up to 300 dpi for printing, 144 dpi for
   the Print sheet's live preview), fitting and auto-rotating landscape pages onto the paper's imageable area.
-- `mac/assistant.rs`: the AI assistant (`Tools > Assistant`, ⌥⌘A). Opens a resizable floating utility
-  panel attached to the document window, starts `rogeha-agent` lazily on first open (`AgentHost`), streams
-  answers into a selectable transcript, offers quick actions (Summarize, Explain Page, Translate Page) and
-  provider/model/Keychain API key settings, and runs all 11 document tools with an explicit `NSAlert`
-  approval prompt before every document-changing action.
+- `mac/assistant.rs`: the AI assistant (`Tools > Assistant`, ⌥⌘A). Docks as an `NSSplitViewItem` right
+  panel in the document window (`320` pt default width), starts `rogeha-agent` lazily on first open
+  (`AgentHost`), streams answers into an `NSTextView` transcript with clickable `[p. N]` page citations
+  (`rogeha-page://`), offers bottom quick actions (`Summarize`, `Explain this page`, `Translate page ⌄`
+  using `app::assistant::TRANSLATE_TO`) and the inline Rogeha Studio Settings card (Claude/OpenAI radio
+  choice, `CLAUDE_MODELS` & thoroughness dropdowns, 4 OpenAI/Local quick presets, Keychain API key field,
+  `steel_500` primary `Save settings` button, conditional `Remove key`), and runs all 11 document tools
+  with an explicit `NSAlert` approval prompt before every document-changing action.
 - `mac/places.rs`: the recent files with the page and zoom each was left at, and the windows open at
   quit. They are kept in the reader's `state.json` (in the data folder, or `ROGEHA_DATA_DIR`) in the same
   form as the egui window keeps its recent files, so both share them; the file is read again before each
