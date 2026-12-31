@@ -3,7 +3,7 @@
 How the reader is built and why. This document describes the code as it is; keep it true with every
 build (see "Keeping this document current" at the end).
 
-Last updated for version 1.1.102 (30 December 2026). The version in the Microsoft Store is 1.1.47
+Last updated for version 1.1.123 (31 December 2026). The version in the Microsoft Store is 1.1.47
 (published 1 December 2026); `package/store-listing.md` keeps the list of Store versions.
 
 ## In one paragraph
@@ -194,15 +194,30 @@ shared, and the window around them is the Mac's own, in AppKit through `objc2`. 
 starts `mac::run` instead of the egui window; `--egui` starts the egui window there too, which has every
 feature until the Mac app has them.
 
-- `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About, Hide and Quit; File
-  with Open… ⌘O, Open Recent, Close ⌘W, Save ⌘S and Save As… ⇧⌘S; Edit with Undo ⌘Z, Redo ⇧⌘Z, Copy
-  and Select All for the pages too, Delete for the chosen comment, Find… ⌘F, Find Next ⌘G and Find Previous ⇧⌘G; Tools with Highlight
-  Text ⌃⌘H, Underline Text ⌃⌘U, Strike Through Text, Add Note ⌃⌘N, Comment on Selected Text and Sign…;
-  View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3, Comments ⌥⌘4, Actual Size ⌘0, Zoom to Width ⌘9,
-  Zoom In ⌘= and Zoom Out ⌘−; Go with Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓; Window). Menu items have
+- `mac/studio.rs`: Rogeha Studio design tokens (`theme::tokens(dark)`), CoreText registration of the
+  bundled IBM Plex font files (`IBMPlexSans`, `IBMPlexSans-SemiBold`, `IBMPlexMono`), and AppKit
+  `NSBezierPath` rendering of `crate::icons::stroke_icon` so Windows and macOS draw identical vector
+  icons and colour palettes across Light and Dark appearance.
+- `mac/toolbar.rs`: top wrapped toolbar replicating the Windows toolbar order and controls (`Open`,
+  `Recent ⌄`, `Save`, `Save As`, `Print`, `Zoom Out`, `%`, `Zoom In`, `Fit Width`, `Fit Page`,
+  `View ⌄`, `Undo`, `Redo`, `Rotate Left/Right`, `Pages`, `Outline`, `Sign`, `Comments [N]`,
+  `Tools ⌄`, `Find`, `Assistant`, `Features`, `About`) with `RADIUS_SM` bordered controls and
+  `steel_500` active state.
+- `mac/statusbar.rs`: 28 pt bottom status bar (`Page [ N ] of M | PDF`, `Unsaved changes`, clickable
+  signature summary, and right-aligned form hint or transient status message).
+- `mac/about.rs`: Rogeha Studio About window using the bundled cover banner SVG (`BANNER_LIGHT` /
+  `BANNER_DARK`), rounded app icon, `version_text()`, clickable support/source/legal links, and `OK`.
+- `mac/mod.rs`: the application, its delegate and the menu bar (app menu with About opening `mac/about.rs`,
+  Hide and Quit; File with Open… ⌘O, Open Recent, Close ⌘W, Save ⌘S and Save As… ⇧⌘S; Edit with Undo ⌘Z,
+  Redo ⇧⌘Z, Copy and Select All for the pages too, Delete for the chosen comment, Find… ⌘F, Find Next ⌘G
+  and Find Previous ⇧⌘G; Tools with Highlight Text ⌃⌘H, Underline Text ⌃⌘U, Strike Through Text, Add Note ⌃⌘N,
+  Comment on Selected Text and Sign…; View with Show Sidebar ⌃⌘S, Thumbnails ⌥⌘2, Table of Contents ⌥⌘3,
+  Comments ⌥⌘4, Actual Size ⌘0, Zoom to Width ⌘9, Zoom to Fit Page ⌥⌘0, Zoom In ⌘= and Zoom Out ⌘−,
+  Two Pages ⌘2 and Dark Pages ⌥⌘D; Go with Back ⌘[, Forward ⌘], Previous/Next ⌥⌘↑/↓ and First/Last ⌘↑/↓;
+  Window). Menu items have
   no target, so their actions go up the responder chain: the window's delegate has the window's commands
-  (so they work also with the focus in the find field or the sidebar), Show Sidebar is the split view
-  controller's own, and the application delegate has Open… and Open Recent. Open Recent is filled each
+  (so they work also with the focus in the find field or the sidebar), Show Sidebar toggles the split
+  sidebar, and the application delegate has Open… and Open Recent. Open Recent is filled each
   time it opens (the delegate is its menu's delegate): the recent files that still exist, two of the same
   name with their folders, and Clear Menu. When the app quits, each window's place and the list of open
   windows are written (`applicationWillTerminate:`, as no window closes one by one then). At the next
@@ -214,25 +229,29 @@ feature until the Mac app has them.
   only when AppKit says the app started without a file (`applicationOpenUntitledFile:`, also on a click
   on the Dock icon with no window open), as in Preview. Closing the last window leaves the app running, as Mac apps do.
 - `mac/document.rs`: one window per document, each with its own document thread (`rogeha_core::Worker`).
-  The thread wakes the main thread through the main dispatch queue. The window's content is an
-  `NSSplitViewController`: the sidebar item on the left, and on the right the page area (the find bar
-  over the pages). The window's delegate is also the table of contents' data source and the find
+  The thread wakes the main thread through the main dispatch queue. The window's root view arranges the
+  Rogeha Studio toolbar at the top, an `NSSplitViewController` (the sidebar item on the left and the page
+  area on the right) in the middle, and the status bar at the bottom. The window's delegate is also the
+  table of contents' data source and the find
   field's delegate. All document windows share one tabbing identifier, so they become tabs of one window
   when the person prefers tabs (System Settings > Desktop & Dock) or uses Window > Merge All Windows,
   whose items AppKit adds itself. The pages scroll in an
-  `NSScrollView`; its document view draws only the pages in the area AppKit asks for, and asks the
+  `NSScrollView` over the `canvas` ground; its document view draws only the pages in the area AppKit asks for, and asks the
   thread for the pages on screen at the screen's own scale (Retina: two pixels per point). A page whose
   picture at the new scale is not ready shows its last one, stretched; pictures of pages more than two
-  pages away from the window are let go. The page at the top is the window's subtitle. The
+  pages away from the window are let go. Supports single-page, paired spreads (`1-2, 3-4`), cover-alone
+  spreads (`1, 2-3`), Fit Width, Fit Page, and link Back/Forward history. The page at the top updates
+  the window's subtitle and status bar. The
   pages are laid out again whenever the scroll view's clip view changes size (a new window size, or a
   classic scroll bar appearing when a mouse is connected), so Zoom to Width always fits the room left. Keys: arrows and
   Page Up/Down scroll, Space a screen, Home/End and left/right go by page. A trackpad pinch zooms around
   the pointer. A password-protected file asks for its password in an alert. The thread gets one list of
   wanted pictures (`Request::Want`): the pages on screen first, then the sidebar's thumbnails in view.
-- `mac/sidebar.rs`: the sidebar, a sidebar `NSSplitViewItem` (the Mac's sidebar material, collapsing as
-  sidebars do), with thumbnails, the table of contents or the comments (`mac/comments.rs`). Thumbnails: a column of small pages with their numbers (`layout::thumbnails`), drawn from
-  the thread's thumbnail renders; the page at the top of the window is marked and kept in view, and a
-  click goes to a page. Table of contents: an `NSOutlineView` of the document's outline (headings nested
+- `mac/sidebar.rs`: the sidebar on the opaque `surface` ground with a SemiBold panel heading (`Outline`,
+  `Pages`, or `Comments (N)`), matching the Windows side panels without invented tabs. Thumbnails (`Pages`
+  panel) include the Rotate Left/Right, Delete, Add PDF…, Move up/down, and Select all controls above the
+  page column; the page at the top of the window (or selected thumbnails) gets a `steel_500` outline. Table
+  of contents: an `NSOutlineView` of the document's outline (headings nested
   by level, expanded when there are at most 40); choosing a heading goes to its page. Table of Contents
   is greyed out for a document without one. The headings are kept outside the document, so the outline
   view can ask for them while the document is busy. The sidebar's state (hidden, thumbnails, contents or comments)

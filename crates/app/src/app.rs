@@ -13,7 +13,7 @@ use rogeha_core::{DocInfo, Event, HitQuad, RenderKey, Request, Worker};
 use crate::icons::{self, Icon};
 use crate::theme;
 
-mod about;
+pub(crate) mod about;
 pub use about::version_text;
 mod assistant;
 mod comments;
@@ -33,7 +33,7 @@ pub(crate) use recovery::{forget as forget_recovery, orphaned_copies, prepare_co
 mod redact;
 mod session;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-pub(crate) use session::darken;
+pub(crate) use session::{TRANSLATE_LANGUAGES, darken};
 mod sign;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sign::{SavedSignature, forget_saved_signature, remember_saved_signature, saved_signatures};

@@ -568,6 +568,10 @@ pub(super) fn close_sheet(id: usize) {
     }
 }
 
+pub(super) fn is_active(d: &Document) -> bool {
+    d.signing.sheet.is_some() || d.signing.placing.is_some()
+}
+
 pub(super) fn can_sign(id: usize) -> bool {
     with(id, |d| d.info.as_ref().is_some_and(|i| i.is_pdf) && d.signing.sheet.is_none()).unwrap_or(false)
 }

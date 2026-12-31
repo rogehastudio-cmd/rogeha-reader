@@ -110,6 +110,15 @@ pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }
 }
 
+pub(super) fn toggle(id: usize) {
+    let hidden = with(id, |d| d.find.bar.isHidden()).unwrap_or(true);
+    if hidden {
+        show(id);
+    } else {
+        hide(id);
+    }
+}
+
 /// Shows the bar (⌘F) with its text selected, ready to type over.
 pub(super) fn show(id: usize) {
     let Some((window, field)) = with(id, |d| {
@@ -117,6 +126,7 @@ pub(super) fn show(id: usize) {
             d.find.bar.setHidden(false);
             place(d);
         }
+        super::toolbar::sync(d);
         (d.window.clone(), d.find.field.clone())
     }) else {
         return;
@@ -134,6 +144,7 @@ pub(super) fn hide(id: usize) {
         d.search = Search::default();
         d.find.count.setStringValue(&ns(""));
         d.view.setNeedsDisplay(true);
+        super::toolbar::sync(d);
         (d.window.clone(), d.view.clone())
     }) else {
         return;

@@ -84,6 +84,8 @@ pub(super) fn listed(d: &mut Document, list: Vec<AnnotInfo>) {
         d.comments.selected = None;
     }
     refresh_list(d);
+    super::sidebar::update_header(d);
+    super::toolbar::sync(d);
     d.view.setNeedsDisplay(true);
 }
 
@@ -91,6 +93,8 @@ pub(super) fn listed(d: &mut Document, list: Vec<AnnotInfo>) {
 pub(super) fn added(d: &mut Document, page: usize, xref: i32) {
     d.comments.selected = Some((page, xref));
     refresh_list(d);
+    super::sidebar::update_header(d);
+    super::toolbar::sync(d);
     d.view.setNeedsDisplay(true);
 }
 
@@ -502,29 +506,28 @@ fn draw_list(view: &CommentList) {
         draw_text(text, &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor(), rect);
         return;
     }
-    let small = NSFont::systemFontOfSize_weight(11.0, 0.3);
-    let body = NSFont::systemFontOfSize(12.0);
+    let small = super::studio::semibold(11.0);
+    let body = super::studio::sans(12.0);
+    let t = super::studio::tokens(Some(view));
     for (i, (head, text, colour, selected, kind)) in rows.into_iter().enumerate() {
         let y = PAD + i as f64 * ROW;
         let row = CGRect { origin: CGPoint { x: 6.0, y: y + 2.0 }, size: CGSize { width: width - 12.0, height: ROW - 4.0 } };
-        let on_accent = selected && key_window;
         if selected {
-            if key_window { NSColor::selectedContentBackgroundColor() } else { NSColor::unemphasizedSelectedContentBackgroundColor() }.set();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, 6.0, 6.0).fill();
+            super::studio::color(if key_window { t.steel_100 } else { t.surface_sunken }).setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, 5.0, 5.0).fill();
+            super::studio::color(t.border).setStroke();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, 5.0, 5.0).stroke();
         }
         // The author's colour.
         let [r, g, b] = colour.unwrap_or([150, 150, 150]);
         NSColor::colorWithSRGBRed_green_blue_alpha(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0, 1.0).set();
         let chip = CGRect { origin: CGPoint { x: 14.0, y: y + 9.0 }, size: CGSize { width: 9.0, height: 9.0 } };
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(chip, 2.0, 2.0).fill();
-        let (first, second) = if on_accent {
-            (NSColor::alternateSelectedControlTextColor(), NSColor::alternateSelectedControlTextColor())
-        } else {
-            (NSColor::secondaryLabelColor(), NSColor::labelColor())
-        };
+        let first = super::studio::color(t.ink_muted);
+        let second = super::studio::color(t.ink);
         draw_line(&head, &small, &first, CGRect { origin: CGPoint { x: 29.0, y: y + 5.0 }, size: CGSize { width: width - 41.0, height: 16.0 } });
         let (text, colour) = if text.is_empty() {
-            (if kind == AnnotKind::Note { "(empty note)" } else { "(no text)" }.to_string(), if on_accent { first.clone() } else { NSColor::tertiaryLabelColor() })
+            (if kind == AnnotKind::Note { "(empty note)" } else { "(no text)" }.to_string(), super::studio::color(t.ink_subtle))
         } else {
             (text, second)
         };
