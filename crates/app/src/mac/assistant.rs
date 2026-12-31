@@ -1,33 +1,43 @@
-//! The AI assistant in the Mac app (`Tools > Assistant`, ⌥⌘A).
-//!
-//! Starts the separate `rogeha-agent` program lazily the first time the panel opens, talks to it
-//! in JSON lines over stdin/stdout (`AgentHost`), stores API keys in macOS Keychain (handled by
-//! `rogeha-agent` via `keyring`), and runs all 11 document tools with explicit user approval for
-//! every document-changing action.
+//! The AI assistant right side panel (`Tools > Assistant`, ⌥⌘A), matching the Windows reader's
+//! docked panel layout, inline Rogeha Studio Settings card, model/thoroughness dropdowns,
+//! OpenAI/Local quick presets, clickable `[p. N]` page citations, and bottom quick actions.
+
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSButton, NSColor, NSFont, NSLineBreakMode, NSPanel, NSScrollView, NSSecureTextField,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSTextField, NSTextView, NSView, NSWindowOrderingMode,
-    NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
+    NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSControlStateValueOff,
+    NSControlStateValueOn, NSEvent, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSLineBreakMode, NSLinkAttributeName, NSMenu, NSMenuItem,
+    NSPopUpButton, NSRectFill, NSScrollView, NSSecureTextField, NSSplitViewItem,
+    NSStringDrawing, NSTextField, NSTextView, NSView, NSViewController,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::NSArray;
+use objc2_foundation::{
+    NSDictionary, NSMutableAttributedString, NSObjectProtocol, NSRange, NSString, NSURL,
+};
 use rogeha_core::{FieldKind, HitQuad, Request};
 use serde_json::{Value, json};
 
 use super::comments;
-use super::document::{self, Document, file_name, with};
+use super::document::{self, Document, WindowDelegate, file_name, with};
 use super::find::rect;
-use super::ns;
+use super::{ns, studio};
 use crate::agent_host::AgentHost;
+use crate::app::assistant::{CLAUDE_MODELS, TRANSLATE_TO, citations};
+use crate::theme;
 
-const PANEL_W: f64 = 400.0;
-const PANEL_H: f64 = 560.0;
-const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
+const WIDTH: f64 = 320.0;
+const PRESETS: [(&str, &str); 4] = [
+    ("OpenAI", "https://api.openai.com/v1"),
+    ("OpenRouter", "https://openrouter.ai/api/v1"),
+    ("Ollama (local)", "http://localhost:11434/v1"),
+    ("LM Studio (local)", "http://localhost:1234/v1"),
+];
+const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 enum Entry {
     User(String),
@@ -43,7 +53,8 @@ enum Pending {
 }
 
 pub(super) struct Assistant {
-    panel: Option<Panel>,
+    pub(super) item: Option<Retained<NSSplitViewItem>>,
+    pane: Option<Pane>,
     host: Option<AgentHost>,
     start_error: Option<String>,
     status: String,
@@ -53,7 +64,6 @@ pub(super) struct Assistant {
     pending_prompt: Option<String>,
     question: String,
     allow_all: bool,
-    // Settings
     showing_settings: bool,
     provider: String,
     model: String,
@@ -65,7 +75,8 @@ pub(super) struct Assistant {
 impl Default for Assistant {
     fn default() -> Self {
         Self {
-            panel: None,
+            item: None,
+            pane: None,
             host: None,
             start_error: None,
             status: String::new(),
@@ -77,7 +88,7 @@ impl Default for Assistant {
             allow_all: false,
             showing_settings: false,
             provider: "anthropic".into(),
-            model: DEFAULT_CLAUDE_MODEL.into(),
+            model: CLAUDE_MODELS[0].0.into(),
             base_url: String::new(),
             effort: "medium".into(),
             has_key: false,
@@ -85,29 +96,337 @@ impl Default for Assistant {
     }
 }
 
-struct Panel {
-    window: Retained<NSPanel>,
+// ----- Custom Rogeha Studio AppKit views -----
+
+pub(super) struct RootIvars {
+    id: usize,
+    sep_y: Cell<f64>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaAssistantPane"]
+    #[ivars = RootIvars]
+    struct AssistantRoot;
+
+    unsafe impl NSObjectProtocol for AssistantRoot {}
+
+    impl AssistantRoot {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(layout))]
+        fn layout_subviews(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            let id = self.ivars().id;
+            with(id, |d| layout_pane(d));
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            let id = self.ivars().id;
+            with(id, |d| {
+                refresh_ui(d);
+                self.setNeedsDisplay(true);
+            });
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: CGRect) {
+            let t = studio::tokens(Some(self));
+            let b = self.bounds();
+            studio::color(t.surface).setFill();
+            NSRectFill(b);
+
+            studio::color(t.border_subtle).setFill();
+            // Left border dividing the assistant from the document viewport.
+            NSRectFill(CGRect {
+                origin: CGPoint::ZERO,
+                size: CGSize { width: 1.0, height: b.size.height },
+            });
+            // Separator below header + settings card.
+            let y = self.ivars().sep_y.get();
+            if y > 0.0 {
+                NSRectFill(CGRect {
+                    origin: CGPoint { x: 10.0, y },
+                    size: CGSize { width: (b.size.width - 20.0).max(0.0), height: 1.0 },
+                });
+            }
+        }
+    }
+);
+
+pub(super) struct CardIvars;
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaAssistantSettingsCard"]
+    #[ivars = CardIvars]
+    struct SettingsCard;
+
+    unsafe impl NSObjectProtocol for SettingsCard {}
+
+    impl SettingsCard {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: CGRect) {
+            let t = studio::tokens(Some(self));
+            let b = self.bounds();
+            let r = CGRect {
+                origin: CGPoint { x: 0.5, y: 0.5 },
+                size: CGSize { width: (b.size.width - 1.0).max(1.0), height: (b.size.height - 1.0).max(1.0) },
+            };
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                r,
+                theme::RADIUS_MD as f64,
+                theme::RADIUS_MD as f64,
+            );
+            studio::color(t.surface_raised).setFill();
+            path.fill();
+            path.setLineWidth(1.0);
+            studio::color(t.border_subtle).setStroke();
+            path.stroke();
+        }
+    }
+);
+
+pub(super) struct ActionBtnIvars {
+    primary: bool,
+    selected: Cell<bool>,
+    hovered: Cell<bool>,
+    enabled: Cell<bool>,
+    title: RefCell<String>,
+    target_ptr: usize,
+    action: objc2::runtime::Sel,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RogehaAssistantButton"]
+    #[ivars = ActionBtnIvars]
+    struct StudioActionButton;
+
+    unsafe impl NSObjectProtocol for StudioActionButton {}
+
+    impl StudioActionButton {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            if !self.ivars().enabled.get() {
+                return;
+            }
+            self.ivars().hovered.set(true);
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let was = self.ivars().hovered.replace(false);
+            self.setNeedsDisplay(true);
+            if !was || !self.ivars().enabled.get() {
+                return;
+            }
+            let pt = self.convertPoint_fromView(event.locationInWindow(), None);
+            let b = self.bounds();
+            if pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= b.size.width && pt.y <= b.size.height {
+                let target = self.ivars().target_ptr as *const AnyObject;
+                if !target.is_null() {
+                    let obj: &AnyObject = unsafe { &*target };
+                    let sender: &AnyObject = self;
+                    let _: () = unsafe { msg_send![obj, performSelector: self.ivars().action, withObject: sender] };
+                }
+            }
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: CGRect) {
+            let t = studio::tokens(Some(self));
+            let enabled = self.ivars().enabled.get();
+            let active = self.ivars().primary || self.ivars().selected.get();
+            let b = self.bounds();
+            let r = CGRect {
+                origin: CGPoint { x: 0.5, y: 0.5 },
+                size: CGSize { width: (b.size.width - 1.0).max(1.0), height: (b.size.height - 1.0).max(1.0) },
+            };
+            let fill = if active {
+                studio::color(t.steel_500)
+            } else if self.ivars().hovered.get() && enabled {
+                studio::color(t.steel_100)
+            } else {
+                studio::color(t.surface)
+            };
+            let stroke = if active {
+                studio::color(t.steel_500)
+            } else {
+                studio::color(t.border)
+            };
+            let ink = if !enabled {
+                studio::color(t.ink).colorWithAlphaComponent(0.4)
+            } else if active {
+                studio::color(t.on_steel)
+            } else {
+                studio::color(t.ink)
+            };
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                r,
+                theme::RADIUS_SM as f64,
+                theme::RADIUS_SM as f64,
+            );
+            if !enabled && active {
+                fill.colorWithAlphaComponent(0.45).setFill();
+            } else {
+                fill.setFill();
+            }
+            path.fill();
+            path.setLineWidth(1.0);
+            if !enabled {
+                stroke.colorWithAlphaComponent(0.4).setStroke();
+            } else {
+                stroke.setStroke();
+            }
+            path.stroke();
+
+            let font = studio::sans(12.5);
+            let font_obj: &AnyObject = &font;
+            let ink_obj: &AnyObject = &ink;
+            unsafe {
+                let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[font_obj, ink_obj],
+                );
+                let s = ns(&self.ivars().title.borrow());
+                let sz = s.sizeWithAttributes(Some(&attrs));
+                s.drawAtPoint_withAttributes(
+                    CGPoint {
+                        x: ((b.size.width - sz.width) / 2.0).max(4.0),
+                        y: ((b.size.height - sz.height) / 2.0).round(),
+                    },
+                    Some(&attrs),
+                );
+            }
+        }
+    }
+);
+
+impl StudioActionButton {
+    fn new(
+        mtm: MainThreadMarker,
+        title: &str,
+        primary: bool,
+        delegate: &WindowDelegate,
+        action: objc2::runtime::Sel,
+    ) -> Retained<Self> {
+        let font = studio::sans(12.5);
+        let font_obj: &AnyObject = &font;
+        let w = unsafe {
+            let attrs = NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName], &[font_obj]);
+            ns(title).sizeWithAttributes(Some(&attrs)).width.ceil() + 18.0
+        };
+        let frame = CGRect {
+            origin: CGPoint::ZERO,
+            size: CGSize { width: w.max(52.0), height: 24.0 },
+        };
+        let target: &AnyObject = delegate;
+        let this = Self::alloc(mtm).set_ivars(ActionBtnIvars {
+            primary,
+            selected: Cell::new(false),
+            hovered: Cell::new(false),
+            enabled: Cell::new(true),
+            title: RefCell::new(title.to_owned()),
+            target_ptr: (target as *const AnyObject) as usize,
+            action,
+        });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    fn set_title(&self, title: &str) {
+        let mut t = self.ivars().title.borrow_mut();
+        if *t != title {
+            *t = title.to_owned();
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    fn set_enabled(&self, on: bool) {
+        if self.ivars().enabled.replace(on) != on {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    fn set_selected(&self, on: bool) {
+        if self.ivars().selected.replace(on) != on {
+            self.setNeedsDisplay(true);
+        }
+    }
+}
+
+struct Pane {
+    _controller: Retained<NSViewController>,
+    root: Retained<AssistantRoot>,
+    heading_lbl: Retained<NSTextField>,
+    new_chat_btn: Retained<StudioActionButton>,
+    settings_btn: Retained<StudioActionButton>,
     status_lbl: Retained<NSTextField>,
-    new_chat_btn: Retained<NSButton>,
-    settings_btn: Retained<NSButton>,
-    // Chat view
-    chat_view: Retained<NSView>,
-    transcript: Retained<NSTextView>,
-    sum_btn: Retained<NSButton>,
-    explain_btn: Retained<NSButton>,
-    translate_btn: Retained<NSButton>,
-    input: Retained<NSTextField>,
-    send_btn: Retained<NSButton>,
-    // Settings view
-    settings_view: Retained<NSView>,
-    provider_seg: Retained<NSSegmentedControl>,
-    model_field: Retained<NSTextField>,
-    url_label: Retained<NSTextField>,
+    // Inline settings card
+    settings_card: Retained<SettingsCard>,
+    radio_claude: Retained<NSButton>,
+    radio_openai: Retained<NSButton>,
+    // Claude section
+    claude_model_lbl: Retained<NSTextField>,
+    claude_model_popup: Retained<NSPopUpButton>,
+    effort_lbl: Retained<NSTextField>,
+    effort_popup: Retained<NSPopUpButton>,
+    claude_note: Retained<NSTextField>,
+    // OpenAI / Local section
+    url_lbl: Retained<NSTextField>,
     url_field: Retained<NSTextField>,
-    effort_label: Retained<NSTextField>,
-    effort_seg: Retained<NSSegmentedControl>,
+    preset_btns: Vec<Retained<NSButton>>,
+    openai_model_lbl: Retained<NSTextField>,
+    openai_model_field: Retained<NSTextField>,
+    openai_note: Retained<NSTextField>,
+    // Shared settings footer
+    key_lbl: Retained<NSTextField>,
     key_field: Retained<NSSecureTextField>,
-    remove_key_btn: Retained<NSButton>,
+    key_note: Retained<NSTextField>,
+    save_btn: Retained<StudioActionButton>,
+    remove_key_btn: Retained<StudioActionButton>,
+    // Chat scroll & input
+    scroll: Retained<NSScrollView>,
+    transcript: Retained<NSTextView>,
+    sum_btn: Retained<StudioActionButton>,
+    explain_btn: Retained<StudioActionButton>,
+    translate_btn: Retained<StudioActionButton>,
+    input: Retained<NSTextField>,
+    send_btn: Retained<StudioActionButton>,
+    hint_lbl: Retained<NSTextField>,
 }
 
 // ----- Pure helpers (unit-tested) -----
@@ -133,40 +452,6 @@ fn page_list(input: &Value, count: usize) -> Result<Vec<usize>, String> {
 
 fn numbers(pages: &[usize]) -> String {
     pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ")
-}
-
-fn format_transcript(log: &[Entry], start_error: Option<&str>) -> String {
-    if let Some(err) = start_error {
-        return format!("Error: {err}");
-    }
-    if log.is_empty() {
-        return "Ask a question about this document, or ask for something to be done:\n\n\u{2022} \"Summarize this document\"\n\u{2022} \"Rotate all landscape pages\"\n\u{2022} \"Highlight every mention of the deadline\"\n\u{2022} \"Fill in my name\"".into();
-    }
-    let mut out = String::new();
-    for entry in log {
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        match entry {
-            Entry::User(t) => {
-                out.push_str("You:\n");
-                out.push_str(t);
-            }
-            Entry::Assistant(t) => {
-                out.push_str("Assistant:\n");
-                out.push_str(t);
-            }
-            Entry::Activity(t) => {
-                out.push_str("\u{00b7} ");
-                out.push_str(t);
-            }
-            Entry::Problem(t) => {
-                out.push_str("Error: ");
-                out.push_str(t);
-            }
-        }
-    }
-    out
 }
 
 fn search_summary(hits: &[(usize, HitQuad)]) -> String {
@@ -195,62 +480,335 @@ fn approval_informative(question: &str) -> String {
     )
 }
 
-// ----- Panel lifecycle -----
+#[cfg(test)]
+fn format_transcript(log: &[Entry], start_error: Option<&str>) -> String {
+    if let Some(err) = start_error {
+        return format!("Error: {err}");
+    }
+    if log.is_empty() {
+        return "Ask a question about the document, or ask for something to be done: \"rotate all landscape pages\", \"highlight every mention of the deadline\", \"fill in my name\".".into();
+    }
+    let mut out = String::new();
+    for entry in log {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        match entry {
+            Entry::User(t) => {
+                out.push_str("You\n");
+                out.push_str(t);
+            }
+            Entry::Assistant(t) => {
+                out.push_str("Assistant\n");
+                out.push_str(t);
+            }
+            Entry::Activity(t) => {
+                out.push_str("\u{00b7} ");
+                out.push_str(t);
+            }
+            Entry::Problem(t) => {
+                out.push_str("Error: ");
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+// ----- Split item lifecycle -----
+
+pub(super) fn build(mtm: MainThreadMarker, id: usize, delegate: &WindowDelegate, height: f64) -> Assistant {
+    let frame = CGRect {
+        origin: CGPoint::ZERO,
+        size: CGSize { width: WIDTH, height },
+    };
+    let root: Retained<AssistantRoot> = unsafe {
+        let this = AssistantRoot::alloc(mtm).set_ivars(RootIvars { id, sep_y: Cell::new(60.0) });
+        msg_send![super(this), initWithFrame: frame]
+    };
+    let target: &AnyObject = delegate;
+
+    let heading_lbl = NSTextField::labelWithString(&ns("Assistant"), mtm);
+    heading_lbl.setFont(Some(&studio::semibold(19.0)));
+    root.addSubview(&heading_lbl);
+
+    let new_chat_btn = StudioActionButton::new(mtm, "New chat", false, delegate, sel!(assistantNewChat:));
+    let settings_btn = StudioActionButton::new(mtm, "Settings", false, delegate, sel!(assistantToggleSettings:));
+    root.addSubview(&new_chat_btn);
+    root.addSubview(&settings_btn);
+
+    let status_lbl = NSTextField::wrappingLabelWithString(&ns(""), mtm);
+    status_lbl.setFont(Some(&studio::sans(12.0)));
+    status_lbl.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    root.addSubview(&status_lbl);
+
+    // Inline Settings Card
+    let settings_card: Retained<SettingsCard> = unsafe {
+        let this = SettingsCard::alloc(mtm).set_ivars(CardIvars);
+        msg_send![super(this), initWithFrame: rect(10.0, 62.0, WIDTH - 20.0, 220.0)]
+    };
+    settings_card.setHidden(true);
+
+    let radio_claude = unsafe {
+        NSButton::radioButtonWithTitle_target_action(&ns("Claude (Anthropic)"), Some(target), Some(sel!(assistantProviderChanged:)), mtm)
+    };
+    radio_claude.setTag(0);
+    radio_claude.setFont(Some(&studio::sans(12.5)));
+    radio_claude.setState(NSControlStateValueOn);
+    settings_card.addSubview(&radio_claude);
+
+    let radio_openai = unsafe {
+        NSButton::radioButtonWithTitle_target_action(&ns("OpenAI-compatible or local"), Some(target), Some(sel!(assistantProviderChanged:)), mtm)
+    };
+    radio_openai.setTag(1);
+    radio_openai.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&radio_openai);
+
+    // Claude controls
+    let claude_model_lbl = NSTextField::labelWithString(&ns("Model:"), mtm);
+    claude_model_lbl.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&claude_model_lbl);
+
+    let claude_model_popup = NSPopUpButton::initWithFrame_pullsDown(
+        NSPopUpButton::alloc(mtm),
+        rect(0.0, 0.0, 180.0, 24.0),
+        false,
+    );
+    claude_model_popup.setFont(Some(&studio::sans(12.0)));
+    for (_, label) in CLAUDE_MODELS {
+        claude_model_popup.addItemWithTitle(&ns(label));
+    }
+    settings_card.addSubview(&claude_model_popup);
+
+    let effort_lbl = NSTextField::labelWithString(&ns("Thoroughness:"), mtm);
+    effort_lbl.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&effort_lbl);
+
+    let effort_popup = NSPopUpButton::initWithFrame_pullsDown(
+        NSPopUpButton::alloc(mtm),
+        rect(0.0, 0.0, 120.0, 24.0),
+        false,
+    );
+    effort_popup.setFont(Some(&studio::sans(12.0)));
+    for eff in EFFORTS {
+        effort_popup.addItemWithTitle(&ns(eff));
+    }
+    effort_popup.selectItemAtIndex(1);
+    settings_card.addSubview(&effort_popup);
+
+    let claude_note = NSTextField::wrappingLabelWithString(
+        &ns("You need your own API key from console.anthropic.com. Usage is billed to your Anthropic account."),
+        mtm,
+    );
+    claude_note.setFont(Some(&studio::sans(11.5)));
+    claude_note.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    settings_card.addSubview(&claude_note);
+
+    // OpenAI / Local controls
+    let url_lbl = NSTextField::labelWithString(&ns("Address:"), mtm);
+    url_lbl.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&url_lbl);
+
+    let url_field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(0.0, 0.0, 180.0, 22.0));
+    url_field.setFont(Some(&studio::sans(12.0)));
+    url_field.setPlaceholderString(Some(&ns("https://api.openai.com/v1")));
+    settings_card.addSubview(&url_field);
+
+    let mut preset_btns = Vec::new();
+    for (idx, (label, _)) in PRESETS.iter().enumerate() {
+        let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(label), Some(target), Some(sel!(assistantPreset:)), mtm) };
+        b.setTag(idx as isize);
+        b.setFont(Some(&studio::sans(11.5)));
+        b.sizeToFit();
+        settings_card.addSubview(&b);
+        preset_btns.push(b);
+    }
+
+    let openai_model_lbl = NSTextField::labelWithString(&ns("Model:"), mtm);
+    openai_model_lbl.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&openai_model_lbl);
+
+    let openai_model_field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(0.0, 0.0, 180.0, 22.0));
+    openai_model_field.setFont(Some(&studio::sans(12.0)));
+    openai_model_field.setPlaceholderString(Some(&ns("the model's name at that provider")));
+    settings_card.addSubview(&openai_model_field);
+
+    let openai_note = NSTextField::wrappingLabelWithString(
+        &ns("The model must support tool (function) calling. Local servers usually need no key."),
+        mtm,
+    );
+    openai_note.setFont(Some(&studio::sans(11.5)));
+    openai_note.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    settings_card.addSubview(&openai_note);
+
+    // API key + save/remove
+    let key_lbl = NSTextField::labelWithString(&ns("API key:"), mtm);
+    key_lbl.setFont(Some(&studio::sans(12.5)));
+    settings_card.addSubview(&key_lbl);
+
+    let key_field = NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), rect(0.0, 0.0, 180.0, 22.0));
+    key_field.setFont(Some(&studio::sans(12.0)));
+    key_field.setPlaceholderString(Some(&ns("paste your key")));
+    settings_card.addSubview(&key_field);
+
+    let key_note = NSTextField::wrappingLabelWithString(
+        &ns("The key is kept in the macOS Keychain, never in a file."),
+        mtm,
+    );
+    key_note.setFont(Some(&studio::sans(11.5)));
+    key_note.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    settings_card.addSubview(&key_note);
+
+    let save_btn = StudioActionButton::new(mtm, "Save settings", true, delegate, sel!(assistantSaveSettings:));
+    let remove_key_btn = StudioActionButton::new(mtm, "Remove key", false, delegate, sel!(assistantRemoveKey:));
+    remove_key_btn.setHidden(true);
+    settings_card.addSubview(&save_btn);
+    settings_card.addSubview(&remove_key_btn);
+    root.addSubview(&settings_card);
+
+    // Transcript scroll view
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(10.0, 66.0, WIDTH - 20.0, 200.0));
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setDrawsBackground(false);
+    let transcript = NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, WIDTH - 20.0, 200.0));
+    transcript.setEditable(false);
+    transcript.setSelectable(true);
+    transcript.setDrawsBackground(false);
+    transcript.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    transcript.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+    scroll.setDocumentView(Some(&transcript));
+    root.addSubview(&scroll);
+
+    // Bottom quick-action buttons + input
+    let sum_btn = StudioActionButton::new(mtm, "Summarize", false, delegate, sel!(assistantSummarize:));
+    let explain_btn = StudioActionButton::new(mtm, "Explain this page", false, delegate, sel!(assistantExplain:));
+    let translate_btn = StudioActionButton::new(mtm, "Translate page \u{25be}", false, delegate, sel!(assistantTranslateMenu:));
+    root.addSubview(&sum_btn);
+    root.addSubview(&explain_btn);
+    root.addSubview(&translate_btn);
+
+    let input = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(10.0, 0.0, WIDTH - 80.0, 26.0));
+    input.setFont(Some(&studio::sans(12.5)));
+    input.setPlaceholderString(Some(&ns("Ask about this document, or tell me what to do with it")));
+    unsafe {
+        input.setTarget(Some(target));
+        input.setAction(Some(sel!(assistantSend:)));
+    }
+    root.addSubview(&input);
+
+    let send_btn = StudioActionButton::new(mtm, "Send", false, delegate, sel!(assistantSendOrStop:));
+    root.addSubview(&send_btn);
+
+    let hint_lbl = NSTextField::wrappingLabelWithString(
+        &ns("Pages the assistant reads are sent to the provider you chose."),
+        mtm,
+    );
+    hint_lbl.setFont(Some(&studio::sans(11.5)));
+    hint_lbl.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    root.addSubview(&hint_lbl);
+
+    let controller = NSViewController::new(mtm);
+    controller.setView(&root);
+    let item = NSSplitViewItem::splitViewItemWithViewController(&controller);
+    item.setCanCollapse(true);
+    item.setCollapsed(true);
+    item.setMinimumThickness(290.0);
+    item.setMaximumThickness(460.0);
+
+    let pane = Pane {
+        _controller: controller,
+        root,
+        heading_lbl,
+        new_chat_btn,
+        settings_btn,
+        status_lbl,
+        settings_card,
+        radio_claude,
+        radio_openai,
+        claude_model_lbl,
+        claude_model_popup,
+        effort_lbl,
+        effort_popup,
+        claude_note,
+        url_lbl,
+        url_field,
+        preset_btns,
+        openai_model_lbl,
+        openai_model_field,
+        openai_note,
+        key_lbl,
+        key_field,
+        key_note,
+        save_btn,
+        remove_key_btn,
+        scroll,
+        transcript,
+        sum_btn,
+        explain_btn,
+        translate_btn,
+        input,
+        send_btn,
+        hint_lbl,
+    };
+
+    Assistant {
+        item: Some(item),
+        pane: Some(pane),
+        ..Assistant::default()
+    }
+}
+
+pub(super) fn detach(a: &Assistant) {
+    if let Some(p) = &a.pane {
+        unsafe {
+            p.input.setTarget(None);
+            p.transcript.setDelegate(None);
+            p.radio_claude.setTarget(None);
+            p.radio_openai.setTarget(None);
+            for b in &p.preset_btns {
+                b.setTarget(None);
+            }
+        }
+    }
+}
+
+pub(super) fn is_open(d: &Document) -> bool {
+    d.assistant.item.as_ref().is_some_and(|i| !i.isCollapsed())
+}
 
 pub(super) fn toggle(id: usize) {
-    let already_open = with(id, |d| d.assistant.panel.is_some()).unwrap_or(false);
-    if already_open {
+    let open_now = with(id, |d| is_open(d)).unwrap_or(false);
+    if open_now {
         close(id);
     } else {
         show(id);
     }
 }
 
-pub(super) fn is_open(id: usize) -> bool {
-    with(id, |d| d.assistant.panel.is_some()).unwrap_or(false)
-}
-
 pub(super) fn show(id: usize) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(delegate) = document::delegate(id) else { return };
-    if is_open(id) {
-        with(id, |d| {
-            if let Some(p) = &d.assistant.panel {
-                p.window.makeKeyAndOrderFront(None);
-            }
-        });
-        return;
-    }
-    let Some(parent) = with(id, |d| d.window.clone()) else { return };
-    let panel = build_panel(mtm, &delegate, &parent);
-    let child = panel.window.clone();
     with(id, |d| {
-        d.assistant.panel = Some(panel);
+        if let Some(item) = &d.assistant.item {
+            item.setCollapsed(false);
+        }
         ensure_started(d, id);
         refresh_ui(d);
         super::toolbar::sync(d);
     });
-    // SAFETY: `child` is a valid non-parent NSPanel owned by `Assistant::panel` and removed on close.
-    unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
-    child.makeKeyAndOrderFront(None);
 }
 
 pub(super) fn close(id: usize) {
-    let child = with(id, |d| {
-        let out = d.assistant.panel.take().map(|p| (d.window.clone(), p.window));
+    with(id, |d| {
+        if let Some(item) = &d.assistant.item {
+            item.setCollapsed(true);
+        }
         super::toolbar::sync(d);
-        out
-    })
-    .flatten();
-    if let Some((parent, child)) = child {
-        parent.removeChildWindow(&child);
-        child.orderOut(None);
-    }
+    });
 }
 
 pub(super) fn closing(id: usize) {
-    close(id);
     with(id, |d| {
+        detach(&d.assistant);
         d.assistant.host = None;
         d.assistant.busy = false;
         d.assistant.pending = None;
@@ -285,292 +843,345 @@ fn tool_result(d: &mut Document, call_id: &str, content: impl Into<String>, is_e
     send_agent(d, json!({ "type": "tool_result", "id": call_id, "content": content.into(), "is_error": is_error }));
 }
 
-fn build_panel(mtm: MainThreadMarker, delegate: &document::WindowDelegate, parent: &objc2_app_kit::NSWindow) -> Panel {
-    let pf = parent.frame();
-    let origin = CGPoint {
-        x: (pf.origin.x + pf.size.width - PANEL_W - 20.0).max(pf.origin.x + 16.0),
-        y: (pf.origin.y + pf.size.height - PANEL_H - 56.0).max(pf.origin.y + 40.0),
-    };
-    let top = |y: f64, h: f64| PANEL_H - y - h;
-    let window = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
-        CGRect { origin, size: CGSize { width: PANEL_W, height: PANEL_H } },
-        NSWindowStyleMask::Titled | NSWindowStyleMask::UtilityWindow | NSWindowStyleMask::Resizable,
-        NSBackingStoreType::Buffered,
-        false,
-    );
-    // SAFETY: owned by `Panel`, closed explicitly.
-    unsafe { window.setReleasedWhenClosed(false) };
-    window.setMinSize(CGSize { width: 340.0, height: 420.0 });
-    window.setTitle(&ns("Assistant"));
-    let content = window.contentView().expect("a panel has a content view");
-    let target: &AnyObject = delegate;
-    let button = |title: &str, action: objc2::runtime::Sel| {
-        // SAFETY: delegate implements every assistant…: action and outlives the panel.
-        unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) }
-    };
-
-    // Header row (pinned to top).
-    let pin_top = NSAutoresizingMaskOptions::ViewMinYMargin;
-    let pin_top_w = NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewWidthSizable;
-    let pin_tr = NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMinXMargin;
-
-    let status_lbl = NSTextField::labelWithString(&ns("Starting\u{2026}"), mtm);
-    status_lbl.setFont(Some(&NSFont::systemFontOfSize(11.5)));
-    status_lbl.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    status_lbl.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    status_lbl.setFrame(rect(14.0, top(14.0, 20.0), 200.0, 20.0));
-    status_lbl.setAutoresizingMask(pin_top_w);
-    content.addSubview(&status_lbl);
-
-    let settings_btn = button("Settings", sel!(assistantToggleSettings:));
-    settings_btn.sizeToFit();
-    let sw = settings_btn.frame().size.width.max(72.0);
-    settings_btn.setFrame(rect(PANEL_W - 12.0 - sw, top(10.0, 24.0), sw, 24.0));
-    settings_btn.setAutoresizingMask(pin_tr);
-    content.addSubview(&settings_btn);
-
-    let new_chat_btn = button("New Chat", sel!(assistantNewChat:));
-    new_chat_btn.sizeToFit();
-    let nw = new_chat_btn.frame().size.width.max(78.0);
-    new_chat_btn.setFrame(rect(PANEL_W - 12.0 - sw - 8.0 - nw, top(10.0, 24.0), nw, 24.0));
-    new_chat_btn.setAutoresizingMask(pin_tr);
-    content.addSubview(&new_chat_btn);
-
-    let body_frame = rect(0.0, 0.0, PANEL_W, PANEL_H - 42.0);
-    let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
-
-    // --- Chat view ---
-    let chat_view = NSView::initWithFrame(NSView::alloc(mtm), body_frame);
-    chat_view.setAutoresizingMask(fill);
-
-    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(12.0, 96.0, PANEL_W - 24.0, body_frame.size.height - 104.0));
-    scroll.setHasVerticalScroller(true);
-    scroll.setAutohidesScrollers(true);
-    scroll.setAutoresizingMask(fill);
-    let transcript = NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, PANEL_W - 24.0, body_frame.size.height - 104.0));
-    transcript.setEditable(false);
-    transcript.setSelectable(true);
-    transcript.setRichText(false);
-    transcript.setFont(Some(&NSFont::systemFontOfSize(12.5)));
-    transcript.setTextColor(Some(&NSColor::labelColor()));
-    transcript.setDrawsBackground(true);
-    transcript.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-    scroll.setDocumentView(Some(&transcript));
-    chat_view.addSubview(&scroll);
-
-    // Quick actions
-    let sum_btn = button("Summarize", sel!(assistantSummarize:));
-    sum_btn.sizeToFit();
-    let bw1 = sum_btn.frame().size.width.max(82.0);
-    sum_btn.setFrame(rect(12.0, 62.0, bw1, 24.0));
-    chat_view.addSubview(&sum_btn);
-
-    let explain_btn = button("Explain Page", sel!(assistantExplain:));
-    explain_btn.sizeToFit();
-    let bw2 = explain_btn.frame().size.width.max(96.0);
-    explain_btn.setFrame(rect(12.0 + bw1 + 6.0, 62.0, bw2, 24.0));
-    chat_view.addSubview(&explain_btn);
-
-    let translate_btn = button("Translate Page", sel!(assistantTranslate:));
-    translate_btn.sizeToFit();
-    let bw3 = translate_btn.frame().size.width.max(106.0);
-    translate_btn.setFrame(rect(12.0 + bw1 + 6.0 + bw2 + 6.0, 62.0, bw3, 24.0));
-    chat_view.addSubview(&translate_btn);
-
-    // Input + Send/Stop
-    let input = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(12.0, 28.0, PANEL_W - 96.0, 24.0));
-    input.setPlaceholderString(Some(&ns("Ask about this document\u{2026}")));
-    input.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-    // SAFETY: delegate implements assistantSend:.
-    unsafe {
-        input.setTarget(Some(target));
-        input.setAction(Some(sel!(assistantSend:)));
+fn layout_pane(d: &Document) {
+    let Some(p) = &d.assistant.pane else { return };
+    let bounds = p.root.bounds();
+    let w = bounds.size.width;
+    let h = bounds.size.height;
+    if w < 60.0 || h < 120.0 {
+        return;
     }
-    chat_view.addSubview(&input);
+    let pad = 10.0;
+    let inner_w = (w - 2.0 * pad).max(40.0);
 
-    let send_btn = button("Send", sel!(assistantSendOrStop:));
-    send_btn.setFrame(rect(PANEL_W - 78.0, 27.0, 66.0, 26.0));
-    send_btn.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-    chat_view.addSubview(&send_btn);
+    // Header: Assistant | New chat | Settings
+    p.heading_lbl.sizeToFit();
+    let hh = p.heading_lbl.frame().size.height.max(24.0);
+    p.heading_lbl.setFrameOrigin(CGPoint { x: pad, y: 10.0 });
+    let sw = p.settings_btn.frame().size.width;
+    let nw = p.new_chat_btn.frame().size.width;
+    p.settings_btn.setFrameOrigin(CGPoint { x: w - pad - sw, y: 10.0 });
+    p.new_chat_btn.setFrameOrigin(CGPoint { x: w - pad - sw - 6.0 - nw, y: 10.0 });
 
-    let hint = NSTextField::labelWithString(&ns("Pages the assistant reads are sent to your chosen provider."), mtm);
-    hint.setFont(Some(&NSFont::systemFontOfSize(10.5)));
-    hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    hint.setFrame(rect(12.0, 6.0, PANEL_W - 24.0, 16.0));
-    hint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-    chat_view.addSubview(&hint);
+    let mut top_y = 10.0 + hh + 4.0;
+    let sh = note_h(&p.status_lbl, inner_w).max(16.0);
+    p.status_lbl.setFrame(rect(pad, top_y, inner_w, sh));
+    top_y += sh + 6.0;
 
-    content.addSubview(&chat_view);
+    // Optional inline Settings Card
+    if d.assistant.showing_settings {
+        let cw = inner_w;
+        let cp = 10.0;
+        let note_w = (cw - 2.0 * cp).max(60.0);
+        let field_x = 96.0;
+        let field_w = (cw - field_x - cp).max(80.0);
+        let mut cy = 10.0;
 
-    // --- Settings view ---
-    let settings_view = NSView::initWithFrame(NSView::alloc(mtm), body_frame);
-    settings_view.setAutoresizingMask(fill);
-    settings_view.setHidden(true);
-    let stop = |y: f64, h: f64| body_frame.size.height - y - h;
+        p.radio_claude.sizeToFit();
+        let rw1 = p.radio_claude.frame().size.width;
+        p.radio_claude.setFrameOrigin(CGPoint { x: cp, y: cy });
+        p.radio_openai.sizeToFit();
+        let rw2 = p.radio_openai.frame().size.width;
+        if cp + rw1 + 10.0 + rw2 <= cw - cp {
+            p.radio_openai.setFrameOrigin(CGPoint { x: cp + rw1 + 10.0, y: cy });
+            cy += 24.0;
+        } else {
+            cy += 22.0;
+            p.radio_openai.setFrameOrigin(CGPoint { x: cp, y: cy });
+            cy += 24.0;
+        }
 
-    let prov_labels = NSArray::from_retained_slice(&[ns("Claude (Anthropic)"), ns("OpenAI / Local")]);
-    // SAFETY: delegate implements assistantProviderChanged:.
-    let provider_seg = unsafe {
-        NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-            &prov_labels,
-            NSSegmentSwitchTracking::SelectOne,
-            Some(target),
-            Some(sel!(assistantProviderChanged:)),
-            mtm,
-        )
-    };
-    provider_seg.setSelectedSegment(0);
-    provider_seg.setFrame(rect(14.0, stop(14.0, 24.0), PANEL_W - 28.0, 24.0));
-    provider_seg.setAutoresizingMask(pin_top_w);
-    settings_view.addSubview(&provider_seg);
+        if d.assistant.provider == "anthropic" {
+            p.claude_model_lbl.setFrame(rect(cp, cy + 3.0, 84.0, 18.0));
+            p.claude_model_popup.setFrame(rect(field_x, cy, field_w, 24.0));
+            cy += 28.0;
 
-    let model_lbl = NSTextField::labelWithString(&ns("Model:"), mtm);
-    model_lbl.setFrame(rect(14.0, stop(54.0, 18.0), 96.0, 18.0));
-    model_lbl.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&model_lbl);
+            p.effort_lbl.setFrame(rect(cp, cy + 3.0, 84.0, 18.0));
+            p.effort_popup.setFrame(rect(field_x, cy, field_w.min(120.0), 24.0));
+            cy += 28.0;
 
-    let model_field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(114.0, stop(52.0, 22.0), PANEL_W - 128.0, 22.0));
-    model_field.setStringValue(&ns(DEFAULT_CLAUDE_MODEL));
-    model_field.setAutoresizingMask(pin_top_w);
-    settings_view.addSubview(&model_field);
+            let nh = note_h(&p.claude_note, note_w);
+            p.claude_note.setFrame(rect(cp, cy, note_w, nh));
+            cy += nh + 8.0;
+        } else {
+            p.url_lbl.setFrame(rect(cp, cy + 2.0, 84.0, 18.0));
+            p.url_field.setFrame(rect(field_x, cy, field_w, 22.0));
+            cy += 26.0;
 
-    let url_label = NSTextField::labelWithString(&ns("Address:"), mtm);
-    url_label.setFrame(rect(14.0, stop(88.0, 18.0), 96.0, 18.0));
-    url_label.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&url_label);
+            let mut px = cp;
+            for b in &p.preset_btns {
+                let bw = b.frame().size.width;
+                if px > cp && px + bw > cw - cp {
+                    px = cp;
+                    cy += 24.0;
+                }
+                b.setFrameOrigin(CGPoint { x: px, y: cy });
+                px += bw + 4.0;
+            }
+            cy += 26.0;
 
-    let url_field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(114.0, stop(86.0, 22.0), PANEL_W - 128.0, 22.0));
-    url_field.setPlaceholderString(Some(&ns("https://api.openai.com/v1 or http://localhost:11434/v1")));
-    url_field.setAutoresizingMask(pin_top_w);
-    settings_view.addSubview(&url_field);
+            p.openai_model_lbl.setFrame(rect(cp, cy + 2.0, 84.0, 18.0));
+            p.openai_model_field.setFrame(rect(field_x, cy, field_w, 22.0));
+            cy += 28.0;
 
-    let effort_label = NSTextField::labelWithString(&ns("Thoroughness:"), mtm);
-    effort_label.setFrame(rect(14.0, stop(88.0, 18.0), 96.0, 18.0));
-    effort_label.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&effort_label);
+            let nh = note_h(&p.openai_note, note_w);
+            p.openai_note.setFrame(rect(cp, cy, note_w, nh));
+            cy += nh + 8.0;
+        }
 
-    let eff_labels = NSArray::from_retained_slice(&[ns("Low"), ns("Medium"), ns("High")]);
-    // SAFETY: no action needed; read when Save Settings is clicked.
-    let effort_seg = unsafe {
-        NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-            &eff_labels,
-            NSSegmentSwitchTracking::SelectOne,
-            None,
-            None,
-            mtm,
-        )
-    };
-    effort_seg.setSelectedSegment(1);
-    effort_seg.setFrame(rect(114.0, stop(86.0, 24.0), 200.0, 24.0));
-    effort_seg.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&effort_seg);
+        p.key_lbl.setFrame(rect(cp, cy + 2.0, 84.0, 18.0));
+        p.key_field.setFrame(rect(field_x, cy, field_w, 22.0));
+        cy += 26.0;
 
-    let key_lbl = NSTextField::labelWithString(&ns("API key:"), mtm);
-    key_lbl.setFrame(rect(14.0, stop(124.0, 18.0), 96.0, 18.0));
-    key_lbl.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&key_lbl);
+        let kh = note_h(&p.key_note, note_w);
+        p.key_note.setFrame(rect(cp, cy, note_w, kh));
+        cy += kh + 8.0;
 
-    let key_field = NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), rect(114.0, stop(122.0, 22.0), PANEL_W - 128.0, 22.0));
-    key_field.setPlaceholderString(Some(&ns("Paste your API key")));
-    key_field.setAutoresizingMask(pin_top_w);
-    settings_view.addSubview(&key_field);
+        p.save_btn.setFrameOrigin(CGPoint { x: cp, y: cy });
+        p.remove_key_btn.setFrameOrigin(CGPoint {
+            x: cp + p.save_btn.frame().size.width + 8.0,
+            y: cy,
+        });
+        cy += 34.0;
 
-    let key_note = NSTextField::wrappingLabelWithString(&ns("The key is stored in macOS Keychain, never in a file. Local servers (Ollama, LM Studio) usually need no key."), mtm);
-    key_note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    key_note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    key_note.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
-    key_note.setFrame(rect(14.0, stop(154.0, 34.0), PANEL_W - 28.0, 34.0));
-    key_note.setAutoresizingMask(pin_top_w);
-    settings_view.addSubview(&key_note);
-
-    let save_btn = button("Save Settings", sel!(assistantSaveSettings:));
-    save_btn.sizeToFit();
-    let svw = save_btn.frame().size.width.max(110.0);
-    save_btn.setFrame(rect(14.0, stop(200.0, 26.0), svw, 26.0));
-    save_btn.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&save_btn);
-
-    let remove_key_btn = button("Remove Key", sel!(assistantRemoveKey:));
-    remove_key_btn.sizeToFit();
-    let rkw = remove_key_btn.frame().size.width.max(100.0);
-    remove_key_btn.setFrame(rect(14.0 + svw + 10.0, stop(200.0, 26.0), rkw, 26.0));
-    remove_key_btn.setAutoresizingMask(pin_top);
-    settings_view.addSubview(&remove_key_btn);
-
-    content.addSubview(&settings_view);
-
-    Panel {
-        window,
-        status_lbl,
-        new_chat_btn,
-        settings_btn,
-        chat_view,
-        transcript,
-        sum_btn,
-        explain_btn,
-        translate_btn,
-        input,
-        send_btn,
-        settings_view,
-        provider_seg,
-        model_field,
-        url_label,
-        url_field,
-        effort_label,
-        effort_seg,
-        key_field,
-        remove_key_btn,
+        p.settings_card.setFrame(rect(pad, top_y, cw, cy));
+        top_y += cy + 8.0;
     }
+
+    p.root.ivars().sep_y.set(top_y);
+    top_y += 6.0;
+
+    // Bottom quick actions + input
+    let hint_h = note_h(&p.hint_lbl, inner_w).max(28.0);
+    let hint_y = h - pad - hint_h;
+    p.hint_lbl.setFrame(rect(pad, hint_y, inner_w, hint_h));
+
+    let send_w = p.send_btn.frame().size.width.max(54.0);
+    let input_y = hint_y - 30.0;
+    p.input.setFrame(rect(pad, input_y, (inner_w - send_w - 6.0).max(60.0), 24.0));
+    p.send_btn.setFrameOrigin(CGPoint { x: w - pad - send_w, y: input_y });
+
+    let mut qx = pad;
+    let mut qy = input_y - 32.0;
+    let q_btns = [&p.sum_btn, &p.explain_btn, &p.translate_btn];
+    // Measure total rows cleanly from bottom up so chips wrap when narrow.
+    let mut rows = 1usize;
+    let mut rx = pad;
+    for b in q_btns {
+        let bw = b.frame().size.width;
+        if rx > pad && rx + bw > w - pad {
+            rows += 1;
+            rx = pad;
+        }
+        rx += bw + 6.0;
+    }
+    qy -= (rows.saturating_sub(1) as f64) * 28.0;
+    let chips_top = qy;
+    for b in q_btns {
+        let bw = b.frame().size.width;
+        if qx > pad && qx + bw > w - pad {
+            qx = pad;
+            qy += 28.0;
+        }
+        b.setFrameOrigin(CGPoint { x: qx, y: qy });
+        qx += bw + 6.0;
+    }
+
+    let scroll_h = (chips_top - 8.0 - top_y).max(40.0);
+    p.scroll.setFrame(rect(pad, top_y, inner_w, scroll_h));
+    p.root.setNeedsDisplay(true);
 }
 
-fn refresh_ui(d: &Document) {
-    let Some(p) = &d.assistant.panel else { return };
-    p.status_lbl.setStringValue(&ns(&d.assistant.status));
-    p.new_chat_btn.setEnabled(!d.assistant.busy && !d.assistant.log.is_empty());
-    p.settings_btn.setTitle(&ns(if d.assistant.showing_settings { "Chat" } else { "Settings" }));
-    p.chat_view.setHidden(d.assistant.showing_settings);
-    p.settings_view.setHidden(!d.assistant.showing_settings);
+fn note_h(lbl: &NSTextField, width: f64) -> f64 {
+    lbl.sizeThatFits(CGSize { width: width.max(40.0), height: 400.0 }).height.ceil()
+}
 
-    let text = format_transcript(&d.assistant.log, d.assistant.start_error.as_deref());
-    p.transcript.setString(&ns(&text));
-    // Scroll to the end as streaming deltas arrive.
-    let len = text.encode_utf16().count();
-    p.transcript.scrollRangeToVisible(objc2_foundation::NSRange { location: len, length: 0 });
+pub(super) fn refresh_ui(d: &Document) {
+    let Some(p) = &d.assistant.pane else { return };
+    let t = studio::tokens(Some(&p.root));
+    p.heading_lbl.setTextColor(Some(&studio::color(t.ink)));
+    p.new_chat_btn.set_enabled(!d.assistant.busy && !d.assistant.log.is_empty());
+    p.settings_btn.set_selected(d.assistant.showing_settings);
+
+    if let Some(err) = &d.assistant.start_error {
+        p.status_lbl.setStringValue(&ns(err));
+        p.status_lbl.setTextColor(Some(&studio::color(t.danger_700)));
+    } else {
+        p.status_lbl.setStringValue(&ns(&d.assistant.status));
+        p.status_lbl.setTextColor(Some(&studio::color(t.ink_muted)));
+    }
+
+    p.settings_card.setHidden(!d.assistant.showing_settings);
+    let claude = d.assistant.provider == "anthropic";
+    p.radio_claude.setState(if claude { NSControlStateValueOn } else { NSControlStateValueOff });
+    p.radio_openai.setState(if claude { NSControlStateValueOff } else { NSControlStateValueOn });
+    p.claude_model_lbl.setHidden(!claude);
+    p.claude_model_popup.setHidden(!claude);
+    p.effort_lbl.setHidden(!claude);
+    p.effort_popup.setHidden(!claude);
+    p.claude_note.setHidden(!claude);
+    p.url_lbl.setHidden(claude);
+    p.url_field.setHidden(claude);
+    for b in &p.preset_btns {
+        b.setHidden(claude);
+    }
+    p.openai_model_lbl.setHidden(claude);
+    p.openai_model_field.setHidden(claude);
+    p.openai_note.setHidden(claude);
+
+    for lbl in [
+        &p.claude_model_lbl,
+        &p.effort_lbl,
+        &p.url_lbl,
+        &p.openai_model_lbl,
+        &p.key_lbl,
+    ] {
+        lbl.setTextColor(Some(&studio::color(t.ink)));
+    }
+    for note in [&p.claude_note, &p.openai_note, &p.key_note, &p.hint_lbl] {
+        note.setTextColor(Some(&studio::color(t.ink_muted)));
+    }
+
+    p.key_field.setPlaceholderString(Some(&ns(if d.assistant.has_key {
+        "a key is saved; type to replace it"
+    } else {
+        "paste your key"
+    })));
+    p.save_btn.set_enabled(!d.assistant.busy);
+    p.remove_key_btn.setHidden(!d.assistant.has_key);
+    p.remove_key_btn.set_enabled(!d.assistant.busy);
+
+    render_transcript(d, p);
 
     let ready = !d.assistant.busy && d.assistant.host.is_some() && d.info.is_some();
-    p.sum_btn.setEnabled(ready);
-    p.explain_btn.setEnabled(ready);
-    p.translate_btn.setEnabled(ready);
+    p.sum_btn.set_enabled(ready);
+    p.explain_btn.set_enabled(ready);
+    p.translate_btn.set_enabled(ready);
     p.input.setEnabled(!d.assistant.busy && d.assistant.host.is_some());
-    p.send_btn.setTitle(&ns(if d.assistant.busy { "Stop" } else { "Send" }));
-    p.send_btn.setEnabled(d.assistant.host.is_some());
+    p.send_btn.set_title(if d.assistant.busy { "Stop" } else { "Send" });
+    p.send_btn.set_enabled(d.assistant.host.is_some());
 
-    // Settings controls
-    let is_claude = p.provider_seg.selectedSegment() == 0;
-    p.url_label.setHidden(is_claude);
-    p.url_field.setHidden(is_claude);
-    p.effort_label.setHidden(!is_claude);
-    p.effort_seg.setHidden(!is_claude);
-    p.key_field.setPlaceholderString(Some(&ns(if d.assistant.has_key {
-        "A key is saved in Keychain; type to replace"
+    layout_pane(d);
+    p.settings_card.setNeedsDisplay(true);
+}
+
+fn render_transcript(d: &Document, p: &Pane) {
+    let t = studio::tokens(Some(&p.root));
+    let out = NSMutableAttributedString::new();
+
+    let append = |text: &str, font: &objc2_app_kit::NSFont, colour: &objc2_app_kit::NSColor, link: Option<usize>| {
+        let font_obj: &AnyObject = font;
+        let col_obj: &AnyObject = colour;
+        let piece = if let Some(page) = link {
+            let url = NSURL::URLWithString(&ns(&format!("rogeha-page://{}", page + 1)));
+            if let Some(url) = url {
+                let url_obj: &AnyObject = &url;
+                unsafe {
+                    let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName, NSLinkAttributeName],
+                        &[font_obj, col_obj, url_obj],
+                    );
+                    attributed_piece(text, &attrs)
+                }
+            } else {
+                unsafe {
+                    let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName],
+                        &[font_obj, col_obj],
+                    );
+                    attributed_piece(text, &attrs)
+                }
+            }
+        } else {
+            unsafe {
+                let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[font_obj, col_obj],
+                );
+                attributed_piece(text, &attrs)
+            }
+        };
+        out.appendAttributedString(&piece);
+    };
+
+    let ink = studio::color(t.ink);
+    let muted = studio::color(t.ink_muted);
+    let link_col = studio::color(t.steel_500);
+    let err_col = studio::color(t.danger_700);
+    let body = studio::sans(13.0);
+    let small = studio::sans(12.0);
+    let small_b = studio::semibold(12.0);
+
+    if d.assistant.start_error.is_none() && d.assistant.log.is_empty() {
+        append(
+            "Ask a question about the document, or ask for something to be done: \"rotate all landscape pages\", \"highlight every mention of the deadline\", \"fill in my name\".",
+            &body,
+            &muted,
+            None,
+        );
     } else {
-        "Paste your API key"
-    })));
-    p.remove_key_btn.setEnabled(d.assistant.has_key && !d.assistant.busy);
+        for (idx, entry) in d.assistant.log.iter().enumerate() {
+            if idx > 0 {
+                append("\n\n", &body, &ink, None);
+            }
+            match entry {
+                Entry::User(text) => {
+                    append("You\n", &small_b, &muted, None);
+                    append(text, &body, &ink, None);
+                }
+                Entry::Assistant(text) => {
+                    append("Assistant\n", &small_b, &muted, None);
+                    for (p_idx, para) in text.split('\n').filter(|s| !s.trim().is_empty()).enumerate() {
+                        if p_idx > 0 {
+                            append("\n", &body, &ink, None);
+                        }
+                        for (piece, page) in citations(para) {
+                            match page {
+                                Some(pg) => append(&format!("[{piece}]"), &body, &link_col, Some(pg)),
+                                None => append(&piece, &body, &ink, None),
+                            }
+                        }
+                    }
+                }
+                Entry::Activity(text) => {
+                    append(&format!("\u{00b7} {text}"), &small, &muted, None);
+                }
+                Entry::Problem(text) => {
+                    append(text, &body, &err_col, None);
+                }
+            }
+        }
+    }
+
+    if let Some(storage) = unsafe { p.transcript.textStorage() } {
+        storage.setAttributedString(&out);
+    }
+    let len = out.length();
+    p.transcript.scrollRangeToVisible(NSRange { location: len, length: 0 });
+}
+
+unsafe fn attributed_piece(
+    text: &str,
+    attrs: &NSDictionary<NSString, AnyObject>,
+) -> Retained<objc2_foundation::NSAttributedString> {
+    unsafe {
+        objc2_foundation::NSAttributedString::initWithString_attributes(
+            objc2_foundation::NSAttributedString::alloc(),
+            &ns(text),
+            Some(attrs),
+        )
+    }
 }
 
 fn sync_settings_fields(d: &Document) {
-    let Some(p) = &d.assistant.panel else { return };
-    p.provider_seg.setSelectedSegment(if d.assistant.provider == "anthropic" { 0 } else { 1 });
-    p.model_field.setStringValue(&ns(&d.assistant.model));
+    let Some(p) = &d.assistant.pane else { return };
+    if let Some(idx) = CLAUDE_MODELS.iter().position(|(id, _)| *id == d.assistant.model) {
+        p.claude_model_popup.selectItemAtIndex(idx as isize);
+    }
+    p.openai_model_field.setStringValue(&ns(&d.assistant.model));
     p.url_field.setStringValue(&ns(&d.assistant.base_url));
-    let eff = match d.assistant.effort.as_str() {
-        "low" => 0,
-        "high" => 2,
-        _ => 1,
-    };
-    p.effort_seg.setSelectedSegment(eff);
+    let eff = EFFORTS.iter().position(|e| *e == d.assistant.effort).unwrap_or(1);
+    p.effort_popup.selectItemAtIndex(eff as isize);
     p.key_field.setStringValue(&ns(""));
 }
 
@@ -643,7 +1254,6 @@ fn pump(id: usize) {
     }
 }
 
-/// Ask the user whether the assistant may make a document change.
 fn ask_approval(id: usize, change: &str, always: bool) -> bool {
     let already = with(id, |d| d.assistant.allow_all && !always).unwrap_or(false);
     if already {
@@ -656,9 +1266,9 @@ fn ask_approval(id: usize, change: &str, always: bool) -> bool {
     alert.setInformativeText(&ns(&approval_informative(&question)));
     alert.addButtonWithTitle(&ns("Allow"));
     if !always {
-        alert.addButtonWithTitle(&ns("Allow All for This Question"));
+        alert.addButtonWithTitle(&ns("Allow all for this question"));
     }
-    alert.addButtonWithTitle(&ns("Don\u{2019}t Allow"));
+    alert.addButtonWithTitle(&ns("Don\u{2019}t allow"));
     NSApplication::sharedApplication(mtm).activate();
     let resp = alert.runModal();
     if resp == NSAlertFirstButtonReturn {
@@ -849,7 +1459,7 @@ fn run_tool(id: usize, call_id: String, name: &str, input: &Value) {
                     tool_result(
                         d,
                         &call_id,
-                        "The user has no saved signature yet. Ask them to create one with Tools > Sign… (with \"Remember this signature\" ticked).",
+                        "The user has no saved signature yet. Ask them to create one with Tools > Sign\u{2026} (with \"Remember this signature\" ticked).",
                         true,
                     );
                 });
@@ -946,7 +1556,6 @@ pub(super) fn pages_text(d: &mut Document, result: Result<String, String>) {
     }
 }
 
-/// Returns `true` if the search result belonged to a pending assistant tool call.
 pub(super) fn search_done(d: &mut Document, hits: &[(usize, HitQuad)]) -> bool {
     if !matches!(d.assistant.pending, Some((_, Pending::Search))) {
         return false;
@@ -961,17 +1570,16 @@ pub(super) fn edit_outcome(d: &mut Document, outcome: Result<(), &str>) {
     if !matches!(d.assistant.pending, Some((_, Pending::Edit(_)))) {
         return;
     }
-    if let Some((call_id, Pending::Edit(done))) = d.assistant.pending.take() {
+    if let Some((call_id, Pending::Edit(ok))) = d.assistant.pending.take() {
         match outcome {
-            Ok(()) => tool_result(d, &call_id, done, false),
-            Err(e) => tool_result(d, &call_id, e.to_owned(), true),
+            Ok(()) => tool_result(d, &call_id, ok, false),
+            Err(e) => tool_result(d, &call_id, e, true),
         }
     }
 }
 
 // ----- UI actions -----
 
-/// Opens the assistant if needed and asks it to translate the current page.
 pub(super) fn translate_page(id: usize, language: &str) {
     show(id);
     let prompt = format!("Translate the page I am looking at into {language}. Give only the translation.");
@@ -986,6 +1594,44 @@ pub(super) fn translate_page(id: usize, language: &str) {
     .unwrap_or(false);
     if ready {
         ask(id, prompt);
+    }
+}
+
+pub(super) fn show_translate_menu(id: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some((btn, lang)) = with(id, |d| {
+        let p = d.assistant.pane.as_ref()?;
+        Some((p.translate_btn.clone(), d.translate_to.clone()))
+    })
+    .flatten() else {
+        return;
+    };
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    for (idx, name) in TRANSLATE_TO.iter().enumerate() {
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns(name),
+                Some(sel!(assistantTranslateLang:)),
+                &ns(""),
+            )
+        };
+        if let Some(del) = document::delegate(id) {
+            let obj: &AnyObject = &del;
+            unsafe { item.setTarget(Some(obj)) };
+        }
+        item.setTag(idx as isize);
+        item.setState(if *name == lang { NSControlStateValueOn } else { NSControlStateValueOff });
+        menu.addItem(&item);
+    }
+    let pt = CGPoint { x: 0.0, y: btn.bounds().size.height + 2.0 };
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, pt, Some(&btn));
+}
+
+pub(super) fn translate_lang(id: usize, tag: isize) {
+    if let Some(lang) = TRANSLATE_TO.get(tag.max(0) as usize) {
+        translate_page(id, lang);
     }
 }
 
@@ -1011,7 +1657,7 @@ pub(super) fn send_input(id: usize) {
         if d.assistant.busy {
             return None;
         }
-        let p = d.assistant.panel.as_ref()?;
+        let p = d.assistant.pane.as_ref()?;
         let text = p.input.stringValue().to_string().trim().to_owned();
         if !text.is_empty() {
             p.input.setStringValue(&ns(""));
@@ -1061,8 +1707,59 @@ pub(super) fn toggle_settings(id: usize) {
     });
 }
 
-pub(super) fn provider_changed(id: usize) {
-    with(id, |d| refresh_ui(d));
+pub(super) fn provider_changed(id: usize, tag: isize) {
+    with(id, |d| {
+        d.assistant.provider = if tag == 0 { "anthropic" } else { "openai" }.into();
+        refresh_ui(d);
+    });
+}
+
+pub(super) fn preset_chosen(id: usize, tag: isize) {
+    if let Some((_, url)) = PRESETS.get(tag.max(0) as usize) {
+        with(id, |d| {
+            d.assistant.base_url = (*url).to_owned();
+            if let Some(p) = &d.assistant.pane {
+                p.url_field.setStringValue(&ns(url));
+            }
+        });
+    }
+}
+
+pub(super) fn citation_clicked(id: usize, link: &AnyObject) -> bool {
+    let s = if let Some(u) = link.downcast_ref::<NSURL>() {
+        u.absoluteString().map(|s| s.to_string()).unwrap_or_default()
+    } else if let Some(s) = link.downcast_ref::<NSString>() {
+        s.to_string()
+    } else {
+        return false;
+    };
+    let Some(rest) = s.strip_prefix("rogeha-page://") else {
+        return false;
+    };
+    let Ok(page1) = rest.parse::<usize>() else {
+        return false;
+    };
+    if page1 == 0 {
+        return false;
+    }
+    let dest = page1 - 1;
+    let from = with(id, |d| {
+        let cur = d.shown.unwrap_or(0);
+        if dest != cur {
+            d.nav_back.push(cur);
+            d.nav_forward.clear();
+            super::toolbar::sync(d);
+            Some(cur + 1)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    document::go_to_page(id, dest);
+    if let Some(from) = from {
+        super::statusbar::set_message(id, format!("\u{2318}[ goes back to page {from}"), false);
+    }
+    true
 }
 
 pub(super) fn save_settings(id: usize, remove_key: bool) {
@@ -1071,16 +1768,17 @@ pub(super) fn save_settings(id: usize, remove_key: bool) {
             return;
         }
         let (provider, model, base_url, effort, key) = {
-            let Some(p) = &d.assistant.panel else { return };
-            let provider = if p.provider_seg.selectedSegment() == 0 { "anthropic" } else { "openai" }.to_owned();
-            let model = p.model_field.stringValue().to_string().trim().to_owned();
+            let Some(p) = &d.assistant.pane else { return };
+            let provider = d.assistant.provider.clone();
+            let model = if provider == "anthropic" {
+                let idx = p.claude_model_popup.indexOfSelectedItem().max(0) as usize;
+                CLAUDE_MODELS.get(idx).map_or(d.assistant.model.clone(), |(id, _)| (*id).to_owned())
+            } else {
+                p.openai_model_field.stringValue().to_string().trim().to_owned()
+            };
             let base_url = p.url_field.stringValue().to_string().trim().to_owned();
-            let effort = match p.effort_seg.selectedSegment() {
-                0 => "low",
-                2 => "high",
-                _ => "medium",
-            }
-            .to_owned();
+            let eff_idx = p.effort_popup.indexOfSelectedItem().max(0) as usize;
+            let effort = EFFORTS.get(eff_idx).copied().unwrap_or("medium").to_owned();
             let key = p.key_field.stringValue().to_string();
             p.key_field.setStringValue(&ns(""));
             (provider, model, base_url, effort, key)
@@ -1148,8 +1846,8 @@ mod tests {
             Entry::Assistant("Hi there.".into()),
         ];
         let text = format_transcript(&log, None);
-        assert!(text.contains("You:\nHello"));
+        assert!(text.contains("You\nHello"));
         assert!(text.contains("\u{00b7} Reading page 1"));
-        assert!(text.contains("Assistant:\nHi there."));
+        assert!(text.contains("Assistant\nHi there."));
     }
 }

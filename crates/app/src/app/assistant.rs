@@ -12,13 +12,13 @@ use super::ReaderApp;
 use crate::agent_host::AgentHost;
 use crate::theme;
 
-const CLAUDE_MODELS: [(&str, &str); 4] = [
+pub(crate) const CLAUDE_MODELS: [(&str, &str); 4] = [
     ("claude-opus-5-5", "Claude Opus 5.5 (recommended)"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"),
     ("claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"),
     ("claude-fable-5-2", "Claude Fable 5.2 (most capable, highest price)"),
 ];
-const TRANSLATE_TO: [&str; 6] = ["English", "German", "French", "Italian", "Spanish", "Portuguese"];
+pub(crate) const TRANSLATE_TO: [&str; 6] = ["English", "German", "French", "Italian", "Spanish", "Portuguese"];
 
 enum Line {
     User(String),
@@ -117,7 +117,7 @@ impl Default for AssistantUi {
 }
 
 /// Split text into plain pieces and page citations like `[p. 12]` or `[p. 3-5]`.
-fn citations(text: &str) -> Vec<(String, Option<usize>)> {
+pub(crate) fn citations(text: &str) -> Vec<(String, Option<usize>)> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("[p.") {
